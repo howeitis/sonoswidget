@@ -38,6 +38,7 @@ class WifiReconnectWorker(
     companion object {
         private const val TAG = "WifiReconnectWorker"
         private const val UNIQUE_WORK_NAME = "sonos_wifi_reconnect"
+        private const val MAX_RETRY_ATTEMPTS = 3
 
         /**
          * Schedules the reconnect to run once Wi-Fi is available.
@@ -59,6 +60,12 @@ class WifiReconnectWorker(
             )
             Log.d(TAG, "Wi-Fi reconnect armed")
         }
+
+        /** Cancels any pending Wi-Fi reconnect job (e.g., when the last widget is removed). */
+        fun cancel(context: Context) {
+            WorkManager.getInstance(context).cancelUniqueWork(UNIQUE_WORK_NAME)
+            Log.d(TAG, "Wi-Fi reconnect cancelled")
+        }
     }
 
     override suspend fun doWork(): Result {
@@ -69,9 +76,13 @@ class WifiReconnectWorker(
 
             val state = repo.pollAndUpdate()
             if (state?.connectionMode == com.sycamorecreek.sonoswidget.widget.ConnectionMode.DISCONNECTED) {
-                Log.d(TAG, "Reconnect failed — no speaker reachable yet")
-                // Re-arm: the constraint may have been satisfied by a hotspot
-                // or a Wi-Fi network that isn't home. Retry keeps us listening.
+                if (runAttemptCount >= MAX_RETRY_ATTEMPTS) {
+                    Log.d(TAG, "Reconnect gave up after ${runAttemptCount + 1} attempts on this Wi-Fi")
+                    return Result.success()
+                }
+                Log.d(TAG, "Reconnect failed — no speaker reachable yet (attempt ${runAttemptCount + 1})")
+                // Re-arm a bounded number of times: the constraint may have fired
+                // while home Wi-Fi was still settling, without retrying forever on work Wi-Fi.
                 return Result.retry()
             }
 

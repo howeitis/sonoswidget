@@ -1,6 +1,8 @@
 package com.sycamorecreek.sonoswidget.sonos.cloud
 
 import android.util.Log
+import com.sycamorecreek.sonoswidget.sonos.awaitResponse
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -25,7 +27,8 @@ class SonosCloudApi(
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(10, TimeUnit.SECONDS)
         .writeTimeout(5, TimeUnit.SECONDS)
-        .build()
+        .build(),
+    private val baseUrl: String = BASE_URL
 ) {
 
     companion object {
@@ -35,7 +38,13 @@ class SonosCloudApi(
     }
 
     /** Set to true when the last API call returned HTTP 429. Cleared on success. */
+    @Volatile
     var lastResponseWasRateLimited: Boolean = false
+        private set
+
+    /** Set to true when the last API call returned HTTP 401. Cleared on success. */
+    @Volatile
+    var lastResponseWasUnauthorized: Boolean = false
         private set
 
     // ── Response models ─────────────────────────────
@@ -82,7 +91,7 @@ class SonosCloudApi(
      * GET /v1/households
      */
     suspend fun getHouseholds(token: String): List<Household>? = withContext(Dispatchers.IO) {
-        val json = get("$BASE_URL/households", token) ?: return@withContext null
+        val json = get("$baseUrl/households", token) ?: return@withContext null
         try {
             val items = json.getJSONArray("households")
             (0 until items.length()).map { i ->
@@ -103,7 +112,7 @@ class SonosCloudApi(
         token: String,
         householdId: String
     ): Pair<List<CloudGroup>, List<CloudPlayer>>? = withContext(Dispatchers.IO) {
-        val json = get("$BASE_URL/households/$householdId/groups", token)
+        val json = get("$baseUrl/households/$householdId/groups", token)
             ?: return@withContext null
         try {
             val groups = json.getJSONArray("groups")
@@ -143,7 +152,7 @@ class SonosCloudApi(
         token: String,
         groupId: String
     ): CloudPlaybackStatus? = withContext(Dispatchers.IO) {
-        val json = get("$BASE_URL/groups/$groupId/playback", token)
+        val json = get("$baseUrl/groups/$groupId/playback", token)
             ?: return@withContext null
         try {
             CloudPlaybackStatus(
@@ -164,22 +173,26 @@ class SonosCloudApi(
 
     /**
      * Gets the current track metadata for a group.
-     * GET /v1/groups/{groupId}/playback/metadata
-     * (Sonos may nest this under the playback endpoint or a separate metadata endpoint)
+     * GET /v1/groups/{groupId}/playbackMetadata
      */
     suspend fun getMetadata(
         token: String,
         groupId: String
     ): CloudTrackInfo? = withContext(Dispatchers.IO) {
-        val json = get("$BASE_URL/groups/$groupId/playbackMetadata", token)
+        val json = get("$baseUrl/groups/$groupId/playbackMetadata", token)
             ?: return@withContext null
         try {
             val container = json.optJSONObject("currentItem")
                 ?.optJSONObject("track") ?: return@withContext null
-            val imageUrl = container.optJSONObject("imageUrl")?.optString("url")
-                ?: container.optJSONArray("images")?.let { images ->
-                    if (images.length() > 0) images.getJSONObject(0).optString("url") else null
-                }
+            val imageUrl = when (val rawImage = container.opt("imageUrl")) {
+                is String -> rawImage.takeIf { it.isNotBlank() }
+                is JSONObject -> rawImage.optString("url").takeIf { it.isNotBlank() }
+                else -> null
+            } ?: container.optJSONArray("images")?.let { images ->
+                if (images.length() > 0) {
+                    images.optJSONObject(0)?.optString("url")?.takeIf { it.isNotBlank() }
+                } else null
+            }
             CloudTrackInfo(
                 name = container.optString("name", ""),
                 artist = container.optJSONObject("artist")?.optString("name", "") ?: "",
@@ -201,7 +214,7 @@ class SonosCloudApi(
         token: String,
         groupId: String
     ): CloudVolume? = withContext(Dispatchers.IO) {
-        val json = get("$BASE_URL/groups/$groupId/groupVolume", token)
+        val json = get("$baseUrl/groups/$groupId/groupVolume", token)
             ?: return@withContext null
         try {
             CloudVolume(
@@ -217,20 +230,20 @@ class SonosCloudApi(
     // ── Control commands (POST) ─────────────────────
 
     suspend fun play(token: String, groupId: String): Boolean =
-        post("$BASE_URL/groups/$groupId/playback/play", token)
+        post("$baseUrl/groups/$groupId/playback/play", token)
 
     suspend fun pause(token: String, groupId: String): Boolean =
-        post("$BASE_URL/groups/$groupId/playback/pause", token)
+        post("$baseUrl/groups/$groupId/playback/pause", token)
 
     suspend fun skipToNext(token: String, groupId: String): Boolean =
-        post("$BASE_URL/groups/$groupId/playback/skipToNextTrack", token)
+        post("$baseUrl/groups/$groupId/playback/skipToNextTrack", token)
 
     suspend fun skipToPrevious(token: String, groupId: String): Boolean =
-        post("$BASE_URL/groups/$groupId/playback/skipToPreviousTrack", token)
+        post("$baseUrl/groups/$groupId/playback/skipToPreviousTrack", token)
 
     suspend fun setVolume(token: String, groupId: String, volume: Int): Boolean {
         val body = JSONObject().put("volume", volume).toString()
-        return postWithBody("$BASE_URL/groups/$groupId/groupVolume", token, body)
+        return postWithBody("$baseUrl/groups/$groupId/groupVolume", token, body)
     }
 
     suspend fun setPlayModes(
@@ -245,7 +258,7 @@ class SonosCloudApi(
         if (repeat != null) modes.put("repeat", repeat)
         if (repeatOne != null) modes.put("repeatOne", repeatOne)
         val body = JSONObject().put("playModes", modes).toString()
-        return postWithBody("$BASE_URL/groups/$groupId/playback/playMode", token, body)
+        return postWithBody("$baseUrl/groups/$groupId/playback/playMode", token, body)
     }
 
     // ── HTTP helpers ────────────────────────────────
@@ -260,19 +273,23 @@ class SonosCloudApi(
                 .build()
 
             try {
-                httpClient.newCall(request).execute().use { response ->
+                httpClient.newCall(request).awaitResponse().use { response ->
                     if (!response.isSuccessful) {
                         Log.e(TAG, "GET $url → HTTP ${response.code}")
                         lastResponseWasRateLimited = response.code == 429
+                        lastResponseWasUnauthorized = response.code == 401
                         if (lastResponseWasRateLimited) {
                             Log.w(TAG, "Rate limited by Sonos Cloud API")
                         }
                         return@withContext null
                     }
                     lastResponseWasRateLimited = false
+                    lastResponseWasUnauthorized = false
                     val body = response.body?.string() ?: return@withContext null
                     JSONObject(body)
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: IOException) {
                 Log.e(TAG, "GET $url network error: ${e.message}")
                 null
@@ -298,13 +315,19 @@ class SonosCloudApi(
             .build()
 
         try {
-            httpClient.newCall(request).execute().use { response ->
+            httpClient.newCall(request).awaitResponse().use { response ->
                 if (!response.isSuccessful) {
                     Log.e(TAG, "POST $url → HTTP ${response.code}: ${response.body?.string()}")
+                    lastResponseWasRateLimited = response.code == 429
+                    lastResponseWasUnauthorized = response.code == 401
                     return@withContext false
                 }
+                lastResponseWasRateLimited = false
+                lastResponseWasUnauthorized = false
                 true
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: IOException) {
             Log.e(TAG, "POST $url network error: ${e.message}")
             false

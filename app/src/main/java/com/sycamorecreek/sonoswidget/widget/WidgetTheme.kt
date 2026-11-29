@@ -2,6 +2,7 @@ package com.sycamorecreek.sonoswidget.widget
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.core.graphics.toColorInt
 
 /**
  * Design tokens for the immersive "on-art" widget theme.
@@ -52,7 +53,7 @@ object WidgetTheme {
  */
 internal fun parseHexColor(hex: String, fallback: Color): Color {
     return try {
-        Color(android.graphics.Color.parseColor(hex))
+        Color(hex.toColorInt())
     } catch (_: Exception) {
         fallback
     }

@@ -36,7 +36,6 @@ class SonosPreferences(private val context: Context) {
         private val KEY_MANUAL_SPEAKER_IPS = stringSetPreferencesKey("manual_speaker_ips")
         private val KEY_DEFAULT_ZONE_ID = stringPreferencesKey("default_zone_id")
         private val KEY_DEFAULT_ZONE_NAME = stringPreferencesKey("default_zone_name")
-        private val KEY_PREFERRED_SERVICE = stringPreferencesKey("preferred_service")
         private val KEY_EXPERIENCE_PREFERENCES_VERSION = intPreferencesKey("experience_preferences_version")
         private val KEY_ROOM_FOLLOW_MODE = stringPreferencesKey("room_follow_mode")
         private val KEY_ROOM_TARGET_ID = stringPreferencesKey("room_target_id")
@@ -134,21 +133,23 @@ class SonosPreferences(private val context: Context) {
     }
 
     /**
-     * Adds a single manual speaker IP.
+     * Adds a single manual speaker IP atomically inside a DataStore transaction.
      */
     suspend fun addManualIp(ip: String) {
-        val current = getManualIps().toMutableSet()
-        current.add(ip)
-        saveManualIps(current)
+        context.sonosPrefsDataStore.edit { prefs ->
+            prefs[KEY_MANUAL_SPEAKER_IPS] = (prefs[KEY_MANUAL_SPEAKER_IPS] ?: emptySet()) + ip
+        }
+        Log.d(TAG, "Added manual IP: $ip")
     }
 
     /**
-     * Removes a single manual speaker IP.
+     * Removes a single manual speaker IP atomically inside a DataStore transaction.
      */
     suspend fun removeManualIp(ip: String) {
-        val current = getManualIps().toMutableSet()
-        current.remove(ip)
-        saveManualIps(current)
+        context.sonosPrefsDataStore.edit { prefs ->
+            prefs[KEY_MANUAL_SPEAKER_IPS] = (prefs[KEY_MANUAL_SPEAKER_IPS] ?: emptySet()) - ip
+        }
+        Log.d(TAG, "Removed manual IP: $ip")
     }
 
     // ──────────────────────────────────────────────
@@ -280,28 +281,6 @@ class SonosPreferences(private val context: Context) {
             prefs.remove(KEY_ROOM_TARGET_NAME)
         }
         Log.d(TAG, "Cleared default zone")
-    }
-
-    // ──────────────────────────────────────────────
-    // Preferred music service
-    // ──────────────────────────────────────────────
-
-    suspend fun getPreferredService(): String? {
-        return context.sonosPrefsDataStore.data.first()[KEY_PREFERRED_SERVICE]
-    }
-
-    suspend fun savePreferredService(serviceId: String) {
-        context.sonosPrefsDataStore.edit { prefs ->
-            prefs[KEY_PREFERRED_SERVICE] = serviceId
-        }
-        Log.d(TAG, "Saved preferred service: $serviceId")
-    }
-
-    suspend fun clearPreferredService() {
-        context.sonosPrefsDataStore.edit { prefs ->
-            prefs.remove(KEY_PREFERRED_SERVICE)
-        }
-        Log.d(TAG, "Cleared preferred service")
     }
 
     // ──────────────────────────────────────────────

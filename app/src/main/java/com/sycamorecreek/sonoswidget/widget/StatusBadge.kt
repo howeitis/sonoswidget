@@ -1,11 +1,7 @@
 package com.sycamorecreek.sonoswidget.widget
 
 import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.Paint
-import android.graphics.RectF
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -13,8 +9,8 @@ import androidx.glance.GlanceComposable
 import androidx.glance.GlanceModifier
 import androidx.glance.Image
 import androidx.glance.ImageProvider
-import androidx.glance.LocalContext
 import androidx.glance.action.clickable
+import androidx.glance.appwidget.LinearProgressIndicator
 import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.cornerRadius
 import androidx.glance.background
@@ -28,21 +24,16 @@ import androidx.glance.layout.fillMaxWidth
 import androidx.glance.layout.height
 import androidx.glance.layout.padding
 import androidx.glance.layout.size
+import androidx.glance.semantics.contentDescription
+import androidx.glance.semantics.semantics
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
-import androidx.glance.text.TextAlign
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 
 /**
- * Album art with an optional semi-transparent pill badge overlay.
- *
- * The badge displays status text ("Reconnecting…", "Rate Limited", "Updating…",
- * "Offline") as a small pill at the bottom of the album art. The pill uses
- * a semi-transparent dark background for readability against any album art.
- *
- * Used by all widget layouts. The badge type is resolved from
- * [SonosWidgetState.activeBadge].
+ * Album art thumbnail with TV/music/speaker fallbacks and tap-to-open Sonos.
+ * Used by all widget layouts.
  */
 @GlanceComposable
 @androidx.compose.runtime.Composable
@@ -50,8 +41,7 @@ fun AlbumArtWithBadge(
     albumArt: Bitmap?,
     state: SonosWidgetState,
     size: Dp,
-    hasTrack: Boolean,
-    showStatusBadge: Boolean = true
+    hasTrack: Boolean
 ) {
     val cornerRadius = if (size >= 100.dp) 18.dp else 14.dp
     Box(
@@ -62,7 +52,6 @@ fun AlbumArtWithBadge(
             .clickable(actionRunCallback<OpenSonosAppAction>()),
         contentAlignment = Alignment.Center
     ) {
-        // Album art or placeholder
         if (state.currentSource == "TV") {
             ThemedIcon(
                 resId = com.sycamorecreek.sonoswidget.R.drawable.ic_tv,
@@ -92,52 +81,6 @@ fun AlbumArtWithBadge(
                 contentDescription = placeholderLabel
             )
         }
-
-        // Pill badge overlay (bottom-center of album art)
-        val badge = state.activeBadge
-        if (showStatusBadge && badge != StatusBadgeType.NONE) {
-            Box(
-                modifier = GlanceModifier.size(size).padding(6.dp),
-                contentAlignment = Alignment.BottomCenter
-            ) {
-                StatusPillBadge(badge)
-            }
-        }
-    }
-}
-
-/**
- * Semi-transparent pill badge showing a status label.
- */
-@GlanceComposable
-@androidx.compose.runtime.Composable
-fun StatusPillBadge(badge: StatusBadgeType) {
-    val text = when (badge) {
-        StatusBadgeType.RECONNECTING -> "Reconnecting…"
-        StatusBadgeType.RATE_LIMITED -> "Rate Limited"
-        StatusBadgeType.UPDATING -> "Updating…"
-        StatusBadgeType.OFFLINE -> "Offline"
-        StatusBadgeType.NONE -> return
-    }
-
-    Box(
-        modifier = GlanceModifier
-            .fillMaxWidth()
-            .cornerRadius(10.dp)
-            .background(Color(0xCC000000.toInt()))
-            .padding(horizontal = 6.dp, vertical = 3.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = text,
-            style = TextStyle(
-                color = ColorProvider(WidgetTheme.TextPrimary),
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center
-            ),
-            maxLines = 1
-        )
     }
 }
 
@@ -202,21 +145,9 @@ fun PermissionHintBanner() {
 // ──────────────────────────────────────────────
 
 /**
- * Non-animated progress bar that shows the current playback position.
- *
- * Per PRD Engineering Decision E2: the progress bar updates only on user
- * interaction and track changes — no continuous animation. It renders as
- * a static snapshot of the current elapsed/duration ratio.
- *
- * Rendered as a pre-drawn [Bitmap] displayed via Glance [Image], because
- * Glance does not support fractional width modifiers or weighted Row children.
- * The bitmap is created at the device's native density for crisp rendering
- * and stretched to fill the available width via [ContentScale.FillBounds].
- *
- * @param elapsedMs Current playback position in milliseconds.
- * @param durationMs Total track duration in milliseconds.
- * @param barHeight Height of the progress bar (default 4dp).
- * @param showTimeLabels Whether to show elapsed/remaining time labels.
+ * Non-animated progress bar that shows the current playback position using
+ * Glance's native [LinearProgressIndicator] (zero bitmap allocation / Binder
+ * bitmap IPC).
  */
 @GlanceComposable
 @androidx.compose.runtime.Composable
@@ -231,28 +162,18 @@ fun StaticProgressBar(
     // Guard: don't render if no valid duration
     if (durationMs <= 0L) return
 
-    val context = LocalContext.current
-    val density = context.resources.displayMetrics.density
     val fraction = (elapsedMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
 
-    // Pre-render the progress bar as a Bitmap for precise fractional fill
-    val heightPx = (barHeight.value * density).toInt().coerceAtLeast(1)
-    val barBitmap = renderProgressBarBitmap(
-        widthPx = (600 * density).toInt(), // wide enough for crisp rendering
-        heightPx = heightPx,
-        fraction = fraction,
-        fillColorArgb = fillColor.toArgb(),
-        trackColorArgb = trackColor.toArgb()
-    )
-
     Column(modifier = GlanceModifier.fillMaxWidth()) {
-        Image(
-            provider = ImageProvider(barBitmap),
-            contentDescription = "Track progress: ${(fraction * 100).toInt()}%",
+        LinearProgressIndicator(
+            progress = fraction,
             modifier = GlanceModifier
                 .fillMaxWidth()
-                .height(barHeight),
-            contentScale = ContentScale.FillBounds
+                .height(barHeight)
+                .cornerRadius(barHeight / 2)
+                .semantics { contentDescription = "Track progress: ${(fraction * 100).toInt()}%" },
+            color = ColorProvider(fillColor),
+            backgroundColor = ColorProvider(trackColor)
         )
 
         // Time labels (elapsed / remaining)
@@ -269,7 +190,7 @@ fun StaticProgressBar(
                 )
                 Spacer(modifier = GlanceModifier.defaultWeight())
                 Text(
-                    text = "-${formatDuration(durationMs - elapsedMs)}",
+                    text = "-${formatDuration((durationMs - elapsedMs).coerceAtLeast(0L))}",
                     style = TextStyle(
                         color = ColorProvider(WidgetTheme.TextTertiary),
                         fontSize = 10.sp,
@@ -279,50 +200,6 @@ fun StaticProgressBar(
             }
         }
     }
-}
-
-/**
- * Pre-renders a progress bar as a [Bitmap] using Canvas drawing.
- *
- * The bar consists of a rounded-rect track background with a
- * proportionally-filled rounded-rect foreground overlay.
- */
-private fun renderProgressBarBitmap(
-    widthPx: Int,
-    heightPx: Int,
-    fraction: Float,
-    fillColorArgb: Int,
-    trackColorArgb: Int
-): Bitmap {
-    val bitmap = Bitmap.createBitmap(
-        widthPx.coerceAtLeast(1),
-        heightPx.coerceAtLeast(1),
-        Bitmap.Config.ARGB_8888
-    )
-    val canvas = Canvas(bitmap)
-    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-    }
-    val radius = heightPx / 2f
-
-    // Draw track background
-    paint.color = trackColorArgb
-    canvas.drawRoundRect(
-        RectF(0f, 0f, widthPx.toFloat(), heightPx.toFloat()),
-        radius, radius, paint
-    )
-
-    // Draw filled portion
-    val fillWidth = widthPx * fraction
-    if (fillWidth > 0f) {
-        paint.color = fillColorArgb
-        canvas.drawRoundRect(
-            RectF(0f, 0f, fillWidth, heightPx.toFloat()),
-            radius, radius, paint
-        )
-    }
-
-    return bitmap
 }
 
 /**

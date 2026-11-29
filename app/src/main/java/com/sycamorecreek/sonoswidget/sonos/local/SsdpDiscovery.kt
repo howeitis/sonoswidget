@@ -3,10 +3,13 @@ package com.sycamorecreek.sonoswidget.sonos.local
 import android.content.Context
 import android.net.wifi.WifiManager
 import android.util.Log
+import com.sycamorecreek.sonoswidget.sonos.awaitResponse
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -29,7 +32,9 @@ import java.util.concurrent.TimeUnit
  * Requires a WifiManager.MulticastLock to be held during the scan,
  * as Android aggressively restricts background multicast on Wi-Fi.
  */
-class SsdpDiscovery {
+class SsdpDiscovery(
+    baseHttpClient: OkHttpClient = OkHttpClient()
+) {
 
     companion object {
         private const val TAG = "SsdpDiscovery"
@@ -40,7 +45,7 @@ class SsdpDiscovery {
         private const val SUBSEQUENT_TIMEOUT_MS = 500
     }
 
-    private val httpClient = OkHttpClient.Builder()
+    private val httpClient = baseHttpClient.newBuilder()
         .connectTimeout(1, TimeUnit.SECONDS)
         .readTimeout(1, TimeUnit.SECONDS)
         .build()
@@ -66,6 +71,8 @@ class SsdpDiscovery {
                     async { fetchDeviceDescription(url) }
                 }.awaitAll().filterNotNull()
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "SSDP discovery error", e)
             emptyList()
@@ -79,12 +86,15 @@ class SsdpDiscovery {
 
     /**
      * Sends M-SEARCH and collects unique LOCATION URLs from responses.
-     * After the first response arrives, the socket timeout is tightened
-     * so we don't wait the full initial window once speakers start replying.
+     * Closes the socket immediately if the coroutine is cancelled (e.g. mDNS
+     * won the race), releasing MulticastLock without waiting out soTimeout.
      */
-    private fun collectSsdpResponses(): List<String> {
+    private suspend fun collectSsdpResponses(): List<String> = coroutineScope {
         val locations = mutableSetOf<String>()
         val socket = MulticastSocket(null)
+        val cancelHandle = coroutineContext.job.invokeOnCompletion {
+            runCatching { socket.close() }
+        }
 
         try {
             socket.reuseAddress = true
@@ -96,7 +106,7 @@ class SsdpDiscovery {
             val packet = DatagramPacket(message.toByteArray(), message.length, group, SSDP_PORT)
             // Send twice — some Wi-Fi radios drop the first multicast packet during wake-up
             socket.send(packet)
-            Thread.sleep(20)
+            kotlinx.coroutines.delay(20)
             socket.send(packet)
             Log.d(TAG, "M-SEARCH sent (x2) to $SSDP_ADDRESS:$SSDP_PORT")
 
@@ -125,10 +135,11 @@ class SsdpDiscovery {
                 }
             }
         } finally {
-            socket.close()
+            cancelHandle.dispose()
+            runCatching { socket.close() }
         }
 
-        return locations.toList()
+        locations.toList()
     }
 
     private fun buildMSearchMessage(): String {
@@ -152,14 +163,16 @@ class SsdpDiscovery {
      * (e.g. http://192.168.1.10:1400/xml/device_description.xml) and parses
      * out the speaker identity fields.
      */
-    private fun fetchDeviceDescription(locationUrl: String): DiscoveredSpeaker? {
+    private suspend fun fetchDeviceDescription(locationUrl: String): DiscoveredSpeaker? {
         return try {
             val request = Request.Builder().url(locationUrl).build()
-            httpClient.newCall(request).execute().use { response ->
+            httpClient.newCall(request).awaitResponse().use { response ->
                 val xml = response.body?.string() ?: return null
                 val url = URL(locationUrl)
                 parseDeviceXml(xml, url.host, url.port.takeIf { it > 0 } ?: 1400)
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Failed to fetch device description from $locationUrl", e)
             null
@@ -167,10 +180,14 @@ class SsdpDiscovery {
     }
 
     private fun parseDeviceXml(xml: String, ip: String, port: Int): DiscoveredSpeaker? {
-        val friendlyName = extractXmlValue(xml, "friendlyName") ?: return null
-        val udn = extractXmlValue(xml, "UDN") ?: return null
-        val modelName = extractXmlValue(xml, "modelName")
-        val modelNumber = extractXmlValue(xml, "modelNumber")
+        val tags = SonosXmlParser.extractTags(
+            xml,
+            setOf("friendlyName", "UDN", "modelName", "modelNumber")
+        )
+        val friendlyName = tags["friendlyName"]?.takeIf { it.isNotBlank() } ?: return null
+        val udn = tags["UDN"]?.takeIf { it.isNotBlank() } ?: return null
+        val modelName = tags["modelName"]?.takeIf { it.isNotBlank() }
+        val modelNumber = tags["modelNumber"]?.takeIf { it.isNotBlank() }
 
         // Sonos friendlyName format: "Room Name - Model Name"
         val displayName = friendlyName.substringBefore(" - ").trim()

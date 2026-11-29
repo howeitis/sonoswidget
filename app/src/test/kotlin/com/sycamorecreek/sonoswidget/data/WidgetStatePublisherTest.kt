@@ -3,6 +3,7 @@ package com.sycamorecreek.sonoswidget.data
 import com.sycamorecreek.sonoswidget.widget.PendingWidgetOperation
 import com.sycamorecreek.sonoswidget.widget.PlaybackState
 import com.sycamorecreek.sonoswidget.widget.SonosWidgetState
+import com.sycamorecreek.sonoswidget.widget.WidgetOperationPhase
 import com.sycamorecreek.sonoswidget.widget.WidgetOperationType
 import com.sycamorecreek.sonoswidget.widget.Zone
 import kotlinx.coroutines.CompletableDeferred
@@ -135,10 +136,10 @@ class WidgetStatePublisherTest {
     @Test fun `a mute failure cannot undo a confirmed poll`() = runBlocking {
         val publisher = publisher(SonosWidgetState(volumeMuted = false))
 
-        val tap = publisher.claim(setOf(WidgetStateRevisionPolicy.Field.PLAYBACK))
+        val tap = publisher.claim(setOf(WidgetStateRevisionPolicy.Field.MUTE))
         publisher.publish(
             publisher.current.copy(volumeMuted = true),
-            setOf(WidgetStateRevisionPolicy.Field.PLAYBACK),
+            setOf(WidgetStateRevisionPolicy.Field.MUTE),
             tap
         )
 
@@ -151,7 +152,7 @@ class WidgetStatePublisherTest {
         assertFalse(
             publisher.publish(
                 publisher.current.copy(volumeMuted = false),
-                setOf(WidgetStateRevisionPolicy.Field.PLAYBACK),
+                setOf(WidgetStateRevisionPolicy.Field.MUTE),
                 tap
             )
         )
@@ -161,27 +162,60 @@ class WidgetStatePublisherTest {
     @Test fun `a tap that still owns its field may roll itself back`() = runBlocking {
         val publisher = publisher(SonosWidgetState(volumeMuted = false))
 
-        // A poll already in flight when the tap happens cannot confirm playback,
+        // A poll already in flight when the tap happens cannot confirm mute,
         // so it leaves the tap owning the field.
         val pollSnapshot = publisher.snapshot()
-        val tap = publisher.claim(setOf(WidgetStateRevisionPolicy.Field.PLAYBACK))
+        val tap = publisher.claim(setOf(WidgetStateRevisionPolicy.Field.MUTE))
         publisher.publish(
             publisher.current.copy(volumeMuted = true),
-            setOf(WidgetStateRevisionPolicy.Field.PLAYBACK),
+            setOf(WidgetStateRevisionPolicy.Field.MUTE),
             tap
         )
         publisher.publishPoll(SonosWidgetState(volumeMuted = false), pollSnapshot)
         assertTrue("a stale poll overwrote newer intent", publisher.current.volumeMuted)
 
-        // Nothing newer touched playback, so the failed tap undoes its own guess.
+        // Nothing newer touched mute, so the failed tap undoes its own guess.
         assertTrue(
             publisher.publish(
                 publisher.current.copy(volumeMuted = false),
-                setOf(WidgetStateRevisionPolicy.Field.PLAYBACK),
+                setOf(WidgetStateRevisionPolicy.Field.MUTE),
                 tap
             )
         )
         assertFalse(publisher.current.volumeMuted)
+    }
+
+    @Test fun `muting does not steal playback rollback ownership`() = runBlocking {
+        val publisher = publisher(
+            SonosWidgetState(playbackState = PlaybackState.PAUSED, volumeMuted = false)
+        )
+
+        val playTap = publisher.claim(setOf(WidgetStateRevisionPolicy.Field.PLAYBACK))
+        publisher.publish(
+            publisher.current.copy(playbackState = PlaybackState.PLAYING),
+            setOf(WidgetStateRevisionPolicy.Field.PLAYBACK),
+            playTap
+        )
+
+        // User toggles mute while play command is still in flight.
+        val muteTap = publisher.claim(setOf(WidgetStateRevisionPolicy.Field.MUTE))
+        publisher.publish(
+            publisher.current.copy(volumeMuted = true),
+            setOf(WidgetStateRevisionPolicy.Field.MUTE),
+            muteTap
+        )
+
+        // Play command fails and must still be allowed to roll back PLAYBACK
+        // without touching the newer MUTE state.
+        assertTrue(
+            publisher.publish(
+                publisher.current.copy(playbackState = PlaybackState.PAUSED),
+                setOf(WidgetStateRevisionPolicy.Field.PLAYBACK),
+                playTap
+            )
+        )
+        assertEquals(PlaybackState.PAUSED, publisher.current.playbackState)
+        assertTrue(publisher.current.volumeMuted)
     }
 
     // ── In-flight requests vs. polling ───────────────────────────────
@@ -218,6 +252,87 @@ class WidgetStatePublisherTest {
         publisher.publish(publisher.current.copy(pendingOperations = emptyList()))
 
         assertTrue(publisher.current.pendingOperations.isEmpty())
+    }
+
+    @Test fun `addPendingOperation and retirePendingOperation are narrow and idempotent`() = runBlocking {
+        var writes = 0
+        val publisher = publisher(SonosWidgetState(volume = 40)) { writes++ }
+        val op = PendingWidgetOperation(
+            id = "favorite-1",
+            type = WidgetOperationType.LOADING_FAVORITE,
+            targetId = "kitchen",
+            startedAtMs = 100L
+        )
+
+        assertTrue(publisher.addPendingOperation(op))
+        assertEquals(listOf(op), publisher.current.pendingOperations)
+        assertEquals(40, publisher.current.volume)
+
+        // Retiring clears only that operation and skips redundant writes on repeat.
+        assertTrue(publisher.retirePendingOperation("favorite-1"))
+        assertTrue(publisher.current.pendingOperations.isEmpty())
+        val writesAfterRetire = writes
+        assertFalse(publisher.retirePendingOperation("favorite-1"))
+        assertEquals(writesAfterRetire, writes)
+    }
+
+    @Test fun `retiring confirmed unknown commands leaves newer unknown and active requests intact`() = runBlocking {
+        val oldUnknown = PendingWidgetOperation(
+            id = "unknown-1",
+            type = WidgetOperationType.COMMAND,
+            startedAtMs = 1_000L,
+            phase = WidgetOperationPhase.UNKNOWN
+        )
+        val newerUnknown = PendingWidgetOperation(
+            id = "unknown-2",
+            type = WidgetOperationType.COMMAND,
+            startedAtMs = 2_000L,
+            phase = WidgetOperationPhase.UNKNOWN
+        )
+        val activeFavorite = PendingWidgetOperation(
+            id = "favorite-1",
+            type = WidgetOperationType.LOADING_FAVORITE,
+            startedAtMs = 500L,
+            phase = WidgetOperationPhase.REQUESTED
+        )
+        val publisher = publisher()
+        publisher.addPendingOperation(oldUnknown)
+        publisher.addPendingOperation(newerUnknown)
+        publisher.addPendingOperation(activeFavorite)
+
+        val pollStartedAtMs = 1_500L
+        assertTrue(
+            publisher.retirePendingOperations {
+                it.type == WidgetOperationType.COMMAND &&
+                    it.phase == WidgetOperationPhase.UNKNOWN &&
+                    it.startedAtMs <= pollStartedAtMs
+            }
+        )
+
+        assertEquals(listOf(newerUnknown, activeFavorite), publisher.current.pendingOperations)
+    }
+
+    @Test fun `narrow status update does not invalidate unrelated poll fields`() = runBlocking {
+        val publisher = publisher(SonosWidgetState(volume = 25, playbackState = PlaybackState.PAUSED))
+        val pollSnapshot = publisher.snapshot()
+
+        // A transient error banner updates only STATUS, never clobbering playback/volume.
+        assertTrue(
+            publisher.update(setOf(WidgetStateRevisionPolicy.Field.STATUS)) {
+                it.copy(errorMessage = "Command failed")
+            }
+        )
+
+        // The in-flight poll still lands volume and playback cleanly while keeping the banner.
+        assertTrue(
+            publisher.publishPoll(
+                SonosWidgetState(volume = 60, playbackState = PlaybackState.PLAYING, errorMessage = null),
+                pollSnapshot
+            )
+        )
+        assertEquals(60, publisher.current.volume)
+        assertEquals(PlaybackState.PLAYING, publisher.current.playbackState)
+        assertEquals("Command failed", publisher.current.errorMessage)
     }
 
     // ── Room scoping ─────────────────────────────────────────────────

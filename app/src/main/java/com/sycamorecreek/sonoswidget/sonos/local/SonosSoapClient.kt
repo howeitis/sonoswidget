@@ -1,6 +1,7 @@
 package com.sycamorecreek.sonoswidget.sonos.local
 
 import android.util.Log
+import com.sycamorecreek.sonoswidget.sonos.awaitResponse
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -170,14 +171,18 @@ class SonosSoapClient(
                 .post(body.toRequestBody(SOAP_XML_TYPE))
                 .build()
 
-            client.newCall(request).execute().use { response ->
+            client.newCall(request).awaitResponse().use { response ->
                 if (!response.isSuccessful) {
                     val errorBody = response.body?.string()
                     Log.e(TAG, "SOAP ← $action HTTP ${response.code}: $errorBody")
                     // Parse UPnP error code if present
                     if (errorBody != null) {
-                        val errorCode = extractXmlValue(errorBody, "errorCode")
-                        val errorDesc = extractXmlValue(errorBody, "errorDescription")
+                        val errorTags = SonosXmlParser.extractTags(
+                            errorBody,
+                            setOf("errorCode", "errorDescription")
+                        )
+                        val errorCode = errorTags["errorCode"]
+                        val errorDesc = errorTags["errorDescription"]
                         if (errorCode != null) {
                             Log.e(TAG, "UPnP error $errorCode: $errorDesc")
                         }
@@ -223,7 +228,7 @@ class SonosSoapClient(
         params: List<Pair<String, String>>
     ): String {
         val paramXml = params.joinToString("") { (name, value) ->
-            "<$name>${escapeXml(value)}</$name>"
+            "<$name>${SonosXmlParser.escapeXml(value)}</$name>"
         }
 
         return """<?xml version="1.0" encoding="utf-8"?>
@@ -234,53 +239,4 @@ class SonosSoapClient(
   </s:Body>
 </s:Envelope>"""
     }
-
-    /**
-     * Escapes special XML characters in parameter values.
-     */
-    private fun escapeXml(text: String): String = text
-        .replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-        .replace("\"", "&quot;")
-        .replace("'", "&apos;")
-}
-
-/**
- * Extracts a text value from an XML element by tag name.
- * Works for simple non-nested elements. Used across the SOAP layer.
- */
-internal fun extractXmlValue(xml: String, tagName: String): String? {
-    val pattern = "<$tagName>([^<]*)</$tagName>"
-    return Regex(pattern).find(xml)?.groupValues?.get(1)?.trim()
-}
-
-/**
- * Extracts a text value that may contain encoded XML (e.g., DIDL-Lite metadata).
- * Captures everything between the open and close tags, including nested content.
- */
-internal fun extractXmlValueGreedy(xml: String, tagName: String): String? {
-    val pattern = "<$tagName>(.*?)</$tagName>"
-    return Regex(pattern, RegexOption.DOT_MATCHES_ALL).find(xml)?.groupValues?.get(1)?.trim()
-}
-
-/**
- * Decodes XML/HTML entities back to plain text.
- * Used to decode DIDL-Lite metadata and ZoneGroupState that arrive entity-encoded.
- */
-internal fun decodeXmlEntities(text: String): String = text
-    .replace("&lt;", "<")
-    .replace("&gt;", ">")
-    .replace("&amp;", "&")
-    .replace("&quot;", "\"")
-    .replace("&apos;", "'")
-
-/**
- * Extracts an XML attribute value from an element.
- * Example: extractXmlAttribute(xml, "ZoneGroupMember", "ZoneName") for
- *   <ZoneGroupMember ZoneName="Living Room" .../>
- */
-internal fun extractXmlAttribute(element: String, attrName: String): String? {
-    val pattern = """$attrName="([^"]*)""""
-    return Regex(pattern).find(element)?.groupValues?.get(1)
 }

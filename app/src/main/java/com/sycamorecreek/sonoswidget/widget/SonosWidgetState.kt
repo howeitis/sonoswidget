@@ -48,19 +48,8 @@ enum class RepeatMode {
 
 data class WidgetColorPalette(
     val background: String = "#1E1E2E",
-    val textPrimary: String = "#FFFFFF",
-    val textSecondary: String = "#B0B0C0",
-    val accent: String = "#6C63FF",
-    val chipBackground: String = "#3E3E5E"
+    val accent: String = "#6C63FF"
 )
-
-/**
- * Badge type displayed as a semi-transparent pill overlay on album art.
- * Only one badge is shown at a time, prioritized by severity.
- */
-enum class StatusBadgeType {
-    NONE, OFFLINE, RECONNECTING, RATE_LIMITED, UPDATING
-}
 
 /** A user-initiated operation tracked independently from device playback state. */
 enum class WidgetOperationType {
@@ -131,13 +120,4 @@ data class SonosWidgetState(
     val showPermissionHint: Boolean = false,
     val offlineSpeakerIds: Set<String> = emptySet(),
     val lastUpdatedMs: Long = 0L
-) {
-    /** Resolves the highest-priority badge to display on album art. */
-    val activeBadge: StatusBadgeType get() = when {
-        isOffline -> StatusBadgeType.OFFLINE
-        isUpdating -> StatusBadgeType.UPDATING
-        isRateLimited -> StatusBadgeType.RATE_LIMITED
-        isReconnecting -> StatusBadgeType.RECONNECTING
-        else -> StatusBadgeType.NONE
-    }
-}
+)

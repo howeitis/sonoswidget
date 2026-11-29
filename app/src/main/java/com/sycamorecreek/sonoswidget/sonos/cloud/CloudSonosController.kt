@@ -1,12 +1,15 @@
 package com.sycamorecreek.sonoswidget.sonos.cloud
 
 import android.util.Log
+import com.sycamorecreek.sonoswidget.service.WidgetStateMapper
 import com.sycamorecreek.sonoswidget.widget.ConnectionMode
 import com.sycamorecreek.sonoswidget.widget.PlaybackState
 import com.sycamorecreek.sonoswidget.widget.RepeatMode
 import com.sycamorecreek.sonoswidget.widget.SonosWidgetState
 import com.sycamorecreek.sonoswidget.widget.Track
 import com.sycamorecreek.sonoswidget.widget.Zone
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 
 /**
  * High-level Sonos controller that uses the Sonos Cloud REST API.
@@ -24,11 +27,15 @@ class CloudSonosController(
 
     companion object {
         private const val TAG = "CloudSonosController"
+        private const val GROUPS_REFRESH_INTERVAL_MS = 60_000L
     }
 
-    // Cached household and group IDs to avoid repeated lookups
-    private var cachedHouseholdId: String? = null
-    private var cachedGroupId: String? = null
+    // Cached household, group selection, and throttled topology snapshot
+    @Volatile private var cachedHouseholdId: String? = null
+    @Volatile private var cachedGroupId: String? = null
+    @Volatile private var cachedGroups: List<SonosCloudApi.CloudGroup> = emptyList()
+    @Volatile private var cachedPlayers: List<SonosCloudApi.CloudPlayer> = emptyList()
+    @Volatile private var lastGroupsRefreshMs: Long = 0L
 
     /**
      * Polls the full playback state from the Sonos Cloud API and
@@ -37,35 +44,60 @@ class CloudSonosController(
      * This is the cloud equivalent of the local controller's poll flow.
      */
     suspend fun getPlaybackStatus(): SonosWidgetState? {
-        val token = oAuthManager.ensureValidToken() ?: run {
+        val initialToken = oAuthManager.ensureValidToken() ?: run {
             Log.w(TAG, "No valid token — login required")
             return null
         }
 
+        return fetchPlaybackStatus(initialToken) ?: run {
+            if (!api.lastResponseWasUnauthorized) return null
+            val refreshed = oAuthManager.forceRefreshToken(initialToken) ?: return null
+            fetchPlaybackStatus(refreshed)
+        }
+    }
+
+    private suspend fun fetchPlaybackStatus(token: String): SonosWidgetState? {
         val householdId = resolveHousehold(token) ?: return null
-        val (groups, players) = api.getGroups(token, householdId) ?: return null
+        val now = System.currentTimeMillis()
+        val needTopology = cachedGroups.isEmpty() || now - lastGroupsRefreshMs >= GROUPS_REFRESH_INTERVAL_MS
+        val (groups, players) = if (needTopology) {
+            val fresh = api.getGroups(token, householdId) ?: return null
+            cachedGroups = fresh.first
+            cachedPlayers = fresh.second
+            lastGroupsRefreshMs = now
+            fresh
+        } else {
+            cachedGroups to cachedPlayers
+        }
 
         if (groups.isEmpty()) {
             Log.w(TAG, "No groups found in household")
             return null
         }
 
-        // Use the first group (or the cached one if still valid)
-        val group = if (cachedGroupId != null) {
-            groups.find { it.id == cachedGroupId } ?: groups.first()
+        // Match either by cloud group ID or by a member player ID (Zone.id).
+        val requested = cachedGroupId
+        val group = if (requested != null) {
+            groups.find { it.id == requested || requested in it.playerIds } ?: groups.first()
         } else {
             groups.first()
         }
         cachedGroupId = group.id
 
-        // Fetch playback, metadata, and volume in sequence (could be parallelized)
-        val playbackStatus = api.getPlaybackStatus(token, group.id)
-        val trackInfo = api.getMetadata(token, group.id)
-        val volumeInfo = api.getVolume(token, group.id)
+        // Fetch playback, metadata, and volume concurrently.
+        val (playbackStatus, trackInfo, volumeInfo) = coroutineScope {
+            val playback = async { api.getPlaybackStatus(token, group.id) }
+            val metadata = async { api.getMetadata(token, group.id) }
+            val volume = async { api.getVolume(token, group.id) }
+            Triple(playback.await(), metadata.await(), volume.await())
+        }
+        if (playbackStatus == null && trackInfo == null && volumeInfo == null) {
+            return null
+        }
 
         // Map cloud groups to widget zones
         val zones = groups.flatMap { g ->
-            g.playerIds.mapIndexed { index, playerId ->
+            g.playerIds.map { playerId ->
                 val player = players.find { it.id == playerId }
                 Zone(
                     id = playerId,
@@ -79,25 +111,36 @@ class CloudSonosController(
         val activeZone = zones.find { it.id == group.coordinatorId }
             ?: zones.firstOrNull()
             ?: Zone()
+        val currentTrack = Track(
+            name = trackInfo?.name ?: "",
+            artist = trackInfo?.artist ?: "",
+            album = trackInfo?.album ?: "",
+            artUrl = trackInfo?.imageUrl,
+            durationMs = trackInfo?.durationMillis ?: 0L,
+            elapsedMs = playbackStatus?.positionMillis ?: 0L
+        )
+        val capabilities = WidgetStateMapper.capabilitiesFor(
+            connectionMode = ConnectionMode.CLOUD,
+            track = currentTrack,
+            currentSource = "",
+            hasQueue = false,
+            hasFavorites = false,
+            hasLocalGrouping = false
+        )
 
         return SonosWidgetState(
             playbackState = mapCloudPlaybackState(playbackStatus?.playbackState),
-            currentTrack = Track(
-                name = trackInfo?.name ?: "",
-                artist = trackInfo?.artist ?: "",
-                album = trackInfo?.album ?: "",
-                artUrl = trackInfo?.imageUrl,
-                durationMs = trackInfo?.durationMillis ?: 0L,
-                elapsedMs = playbackStatus?.positionMillis ?: 0L
-            ),
+            currentTrack = currentTrack,
             activeZone = activeZone,
             volume = volumeInfo?.volume ?: 50,
+            volumeMuted = volumeInfo?.muted ?: false,
             zones = zones,
             shuffleEnabled = playbackStatus?.shuffleEnabled ?: false,
             repeatMode = mapCloudRepeatMode(
                 playbackStatus?.repeatEnabled ?: false,
                 playbackStatus?.repeatOneEnabled ?: false
             ),
+            capabilities = capabilities,
             connectionMode = ConnectionMode.CLOUD,
             lastUpdatedMs = System.currentTimeMillis()
         )
@@ -105,56 +148,48 @@ class CloudSonosController(
 
     // ── Control commands ────────────────────────────
 
-    suspend fun play(): Boolean {
-        val (token, groupId) = resolveTokenAndGroup() ?: return false
-        return api.play(token, groupId)
-    }
+    suspend fun play(): Boolean = executeCommand { token, groupId -> api.play(token, groupId) }
 
-    suspend fun pause(): Boolean {
-        val (token, groupId) = resolveTokenAndGroup() ?: return false
-        return api.pause(token, groupId)
-    }
+    suspend fun pause(): Boolean = executeCommand { token, groupId -> api.pause(token, groupId) }
 
-    suspend fun next(): Boolean {
-        val (token, groupId) = resolveTokenAndGroup() ?: return false
-        return api.skipToNext(token, groupId)
-    }
+    suspend fun next(): Boolean = executeCommand { token, groupId -> api.skipToNext(token, groupId) }
 
-    suspend fun previous(): Boolean {
-        val (token, groupId) = resolveTokenAndGroup() ?: return false
-        return api.skipToPrevious(token, groupId)
-    }
+    suspend fun previous(): Boolean = executeCommand { token, groupId -> api.skipToPrevious(token, groupId) }
 
-    suspend fun setVolume(volume: Int): Boolean {
-        val (token, groupId) = resolveTokenAndGroup() ?: return false
-        return api.setVolume(token, groupId, volume.coerceIn(0, 100))
-    }
+    suspend fun setVolume(volume: Int): Boolean =
+        executeCommand { token, groupId -> api.setVolume(token, groupId, volume.coerceIn(0, 100)) }
 
-    suspend fun setShuffle(enabled: Boolean): Boolean {
-        val (token, groupId) = resolveTokenAndGroup() ?: return false
-        return api.setPlayModes(token, groupId, shuffle = enabled)
-    }
+    suspend fun setShuffle(enabled: Boolean): Boolean =
+        executeCommand { token, groupId -> api.setPlayModes(token, groupId, shuffle = enabled) }
 
-    suspend fun setRepeat(repeatMode: RepeatMode): Boolean {
-        val (token, groupId) = resolveTokenAndGroup() ?: return false
-        return when (repeatMode) {
-            RepeatMode.NONE -> api.setPlayModes(token, groupId, repeat = false, repeatOne = false)
-            RepeatMode.ALL -> api.setPlayModes(token, groupId, repeat = true, repeatOne = false)
-            RepeatMode.ONE -> api.setPlayModes(token, groupId, repeat = false, repeatOne = true)
+    suspend fun setRepeat(repeatMode: RepeatMode): Boolean =
+        executeCommand { token, groupId ->
+            when (repeatMode) {
+                RepeatMode.NONE -> api.setPlayModes(token, groupId, repeat = false, repeatOne = false)
+                RepeatMode.ALL -> api.setPlayModes(token, groupId, repeat = true, repeatOne = false)
+                RepeatMode.ONE -> api.setPlayModes(token, groupId, repeat = false, repeatOne = true)
+            }
         }
-    }
 
     /**
-     * Switches the active group for cloud commands.
+     * Switches the active group for cloud commands. Accepts either a cloud
+     * group ID or a player ID (`Zone.id`), mapping player IDs to their parent
+     * group when topology is already cached.
      */
-    fun setActiveGroup(groupId: String) {
-        cachedGroupId = groupId
-        Log.d(TAG, "Active group set to: $groupId")
+    fun setActiveGroup(zoneOrGroupId: String) {
+        val resolvedGroupId = cachedGroups.firstOrNull {
+            it.id == zoneOrGroupId || zoneOrGroupId in it.playerIds
+        }?.id ?: zoneOrGroupId
+        cachedGroupId = resolvedGroupId
+        Log.d(TAG, "Active group set to: $resolvedGroupId (requested=$zoneOrGroupId)")
     }
 
     fun clearCache() {
         cachedHouseholdId = null
         cachedGroupId = null
+        cachedGroups = emptyList()
+        cachedPlayers = emptyList()
+        lastGroupsRefreshMs = 0L
     }
 
     val isLoggedIn: Boolean
@@ -165,6 +200,16 @@ class CloudSonosController(
         get() = api.lastResponseWasRateLimited
 
     // ── Private helpers ─────────────────────────────
+
+    private suspend fun executeCommand(
+        block: suspend (token: String, groupId: String) -> Boolean
+    ): Boolean {
+        val (token, groupId) = resolveTokenAndGroup() ?: return false
+        if (block(token, groupId)) return true
+        if (!api.lastResponseWasUnauthorized) return false
+        val refreshed = oAuthManager.forceRefreshToken(token) ?: return false
+        return block(refreshed, groupId)
+    }
 
     private suspend fun resolveHousehold(token: String): String? {
         cachedHouseholdId?.let { return it }
@@ -185,15 +230,27 @@ class CloudSonosController(
             return null
         }
 
-        val groupId = cachedGroupId ?: run {
+        val knownGroupId = cachedGroupId?.takeIf { id ->
+            cachedGroups.any { it.id == id }
+        }
+        val groupId = knownGroupId ?: run {
             val householdId = resolveHousehold(token) ?: return null
-            val (groups, _) = api.getGroups(token, householdId) ?: return null
+            val (groups, players) = api.getGroups(token, householdId) ?: return null
+            cachedGroups = groups
+            cachedPlayers = players
+            lastGroupsRefreshMs = System.currentTimeMillis()
             if (groups.isEmpty()) return null
-            cachedGroupId = groups.first().id
-            cachedGroupId
+            val requested = cachedGroupId
+            val matched = if (requested != null) {
+                groups.find { it.id == requested || requested in it.playerIds } ?: groups.first()
+            } else {
+                groups.first()
+            }
+            cachedGroupId = matched.id
+            matched.id
         }
 
-        return Pair(token, groupId!!)
+        return Pair(token, groupId)
     }
 
     private fun mapCloudPlaybackState(state: String?): PlaybackState {

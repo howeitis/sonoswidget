@@ -75,10 +75,7 @@ object WidgetStateFixtures {
         artworkVersion = "bright-sample-v1",
         colorPalette = WidgetColorPalette(
             background = "#F6D365",
-            textPrimary = "#171717",
-            textSecondary = "#4A3A12",
-            accent = "#5C2E00",
-            chipBackground = "#FFF3C4"
+            accent = "#5C2E00"
         )
     )
     val longContent = playing.copy(

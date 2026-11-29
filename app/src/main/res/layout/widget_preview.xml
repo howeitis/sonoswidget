@@ -3,118 +3,231 @@
     xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#1E1E2E"
-    android:gravity="center_vertical"
-    android:orientation="horizontal"
-    android:padding="12dp">
+    android:background="@drawable/preview_widget_bg"
+    android:orientation="vertical"
+    android:padding="16dp">
 
-    <!-- Album art placeholder -->
-    <FrameLayout
-        android:layout_width="80dp"
-        android:layout_height="80dp"
-        android:background="@drawable/preview_album_art_bg">
+    <!-- Header: Room pill -->
+    <LinearLayout
+        android:layout_width="wrap_content"
+        android:layout_height="28dp"
+        android:background="@drawable/preview_chip_bg"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="10dp"
+        android:paddingEnd="8dp">
 
         <!-- RemoteViews inflates framework ImageView; app:tint would require AppCompat. -->
         <ImageView
-            android:layout_width="28dp"
-            android:layout_height="28dp"
-            android:layout_gravity="center"
+            android:layout_width="14dp"
+            android:layout_height="14dp"
             android:contentDescription="@null"
-            android:src="@drawable/ic_music_note"
-            android:tint="#FFFFFF"
+            android:src="@drawable/ic_speaker_device"
+            android:tint="#CCFFFFFF"
             tools:ignore="UseAppTint" />
 
-    </FrameLayout>
-
-    <!-- Track info and controls -->
-    <LinearLayout
-        android:layout_width="0dp"
-        android:layout_height="wrap_content"
-        android:layout_marginStart="12dp"
-        android:layout_weight="1"
-        android:orientation="vertical">
-
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
             android:ellipsize="end"
             android:maxLines="1"
-            android:text="@string/preview_track_name"
-            android:textColor="#FFFFFF"
-            android:textSize="16sp"
+            android:text="@string/preview_room_name"
+            android:textColor="#FFFFFFFF"
+            android:textSize="12sp"
             android:textStyle="bold" />
 
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
-            android:ellipsize="end"
-            android:maxLines="1"
-            android:text="@string/preview_artist_name"
-            android:textColor="#B0B0C0"
-            android:textSize="13sp" />
+        <ImageView
+            android:layout_width="14dp"
+            android:layout_height="14dp"
+            android:layout_marginStart="2dp"
+            android:contentDescription="@null"
+            android:src="@drawable/ic_expand_more"
+            android:tint="#99FFFFFF"
+            tools:ignore="UseAppTint" />
 
-        <!-- Transport controls -->
+    </LinearLayout>
+
+    <!-- Now Playing hero row -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:baselineAligned="false"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <FrameLayout
+            android:layout_width="76dp"
+            android:layout_height="76dp"
+            android:background="@drawable/preview_album_art_bg">
+
+            <ImageView
+                android:layout_width="30dp"
+                android:layout_height="30dp"
+                android:layout_gravity="center"
+                android:contentDescription="@null"
+                android:src="@drawable/ic_music_note"
+                android:tint="#CCFFFFFF"
+                tools:ignore="UseAppTint" />
+
+        </FrameLayout>
+
         <LinearLayout
-            android:layout_width="wrap_content"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
-
-            <ImageView
-                android:layout_width="24dp"
-                android:layout_height="24dp"
-                android:contentDescription="@null"
-                android:src="@drawable/ic_skip_previous"
-                android:tint="#FFFFFF"
-                tools:ignore="UseAppTint" />
-
-            <ImageView
-                android:layout_width="28dp"
-                android:layout_height="28dp"
-                android:layout_marginStart="16dp"
-                android:contentDescription="@null"
-                android:src="@drawable/ic_pause"
-                android:tint="#FFFFFF"
-                tools:ignore="UseAppTint" />
-
-            <ImageView
-                android:layout_width="24dp"
-                android:layout_height="24dp"
-                android:layout_marginStart="16dp"
-                android:contentDescription="@null"
-                android:src="@drawable/ic_skip_next"
-                android:tint="#FFFFFF"
-                tools:ignore="UseAppTint" />
-
-        </LinearLayout>
-
-        <!-- Volume indicator -->
-        <LinearLayout
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
-
-            <ImageView
-                android:layout_width="16dp"
-                android:layout_height="16dp"
-                android:contentDescription="@null"
-                android:src="@drawable/ic_volume_up"
-                android:tint="#B0B0C0"
-                tools:ignore="UseAppTint" />
+            android:layout_marginStart="14dp"
+            android:layout_weight="1"
+            android:orientation="vertical">
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="4dp"
-                android:text="@string/preview_zone"
-                android:textColor="#808090"
-                android:textSize="11sp" />
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="@string/preview_track_name"
+                android:textColor="#FFFFFFFF"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="@string/preview_artist_name"
+                android:textColor="#B8FFFFFF"
+                android:textSize="13sp" />
 
         </LinearLayout>
+
+    </LinearLayout>
+
+    <!-- Subtle progress strip -->
+    <ProgressBar
+        style="?android:attr/progressBarStyleHorizontal"
+        android:layout_width="match_parent"
+        android:layout_height="3dp"
+        android:layout_marginTop="14dp"
+        android:max="100"
+        android:progress="45"
+        android:progressDrawable="@drawable/preview_progress_bar" />
+
+    <!-- Transport row with circular hero play/pause -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="14dp"
+        android:gravity="center"
+        android:orientation="horizontal">
+
+        <ImageView
+            android:layout_width="20dp"
+            android:layout_height="20dp"
+            android:contentDescription="@null"
+            android:src="@drawable/ic_shuffle"
+            android:tint="#73FFFFFF"
+            tools:ignore="UseAppTint" />
+
+        <ImageView
+            android:layout_width="24dp"
+            android:layout_height="24dp"
+            android:layout_marginStart="24dp"
+            android:contentDescription="@null"
+            android:src="@drawable/ic_skip_previous"
+            android:tint="#E6FFFFFF"
+            tools:ignore="UseAppTint" />
+
+        <FrameLayout
+            android:layout_width="46dp"
+            android:layout_height="46dp"
+            android:layout_marginStart="24dp"
+            android:layout_marginEnd="24dp"
+            android:background="@drawable/preview_play_bg">
+
+            <ImageView
+                android:layout_width="24dp"
+                android:layout_height="24dp"
+                android:layout_gravity="center"
+                android:contentDescription="@null"
+                android:src="@drawable/ic_pause"
+                android:tint="#12121A"
+                tools:ignore="UseAppTint" />
+
+        </FrameLayout>
+
+        <ImageView
+            android:layout_width="24dp"
+            android:layout_height="24dp"
+            android:layout_marginEnd="24dp"
+            android:contentDescription="@null"
+            android:src="@drawable/ic_skip_next"
+            android:tint="#E6FFFFFF"
+            tools:ignore="UseAppTint" />
+
+        <ImageView
+            android:layout_width="20dp"
+            android:layout_height="20dp"
+            android:contentDescription="@null"
+            android:src="@drawable/ic_repeat"
+            android:tint="#73FFFFFF"
+            tools:ignore="UseAppTint" />
+
+    </LinearLayout>
+
+    <!-- Volume row -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="14dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <ImageView
+            android:layout_width="18dp"
+            android:layout_height="18dp"
+            android:contentDescription="@null"
+            android:src="@drawable/ic_volume_up"
+            android:tint="#CCFFFFFF"
+            tools:ignore="UseAppTint" />
+
+        <ImageView
+            android:layout_width="16dp"
+            android:layout_height="16dp"
+            android:layout_marginStart="10dp"
+            android:contentDescription="@null"
+            android:src="@drawable/ic_remove"
+            android:tint="#B8FFFFFF"
+            tools:ignore="UseAppTint" />
+
+        <ProgressBar
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="0dp"
+            android:layout_height="4dp"
+            android:layout_marginStart="8dp"
+            android:layout_marginEnd="8dp"
+            android:layout_weight="1"
+            android:max="100"
+            android:progress="45"
+            android:progressDrawable="@drawable/preview_progress_bar" />
+
+        <ImageView
+            android:layout_width="16dp"
+            android:layout_height="16dp"
+            android:layout_marginEnd="8dp"
+            android:contentDescription="@null"
+            android:src="@drawable/ic_add"
+            android:tint="#B8FFFFFF"
+            tools:ignore="UseAppTint" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/preview_volume_percent"
+            android:textColor="#B8FFFFFF"
+            android:textSize="12sp"
+            android:textStyle="bold" />
 
     </LinearLayout>
 

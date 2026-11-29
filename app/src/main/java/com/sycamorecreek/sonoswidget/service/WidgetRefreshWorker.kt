@@ -2,8 +2,12 @@ package com.sycamorecreek.sonoswidget.service
 
 import android.content.Context
 import android.util.Log
+import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
@@ -38,6 +42,21 @@ class WidgetRefreshWorker(
     companion object {
         private const val TAG = "WidgetRefreshWorker"
         private const val UNIQUE_WORK_NAME = "sonos_widget_refresh"
+        private const val UNIQUE_ONESHOT_NAME = "sonos_widget_refresh_once"
+
+        /**
+         * Enqueues a single background refresh without attempting to launch a
+         * foreground service (safe from background APPWIDGET_UPDATE broadcasts).
+         */
+        fun refreshOnce(context: Context) {
+            val request = OneTimeWorkRequestBuilder<WidgetRefreshWorker>().build()
+            WorkManager.getInstance(context).enqueueUniqueWork(
+                UNIQUE_ONESHOT_NAME,
+                ExistingWorkPolicy.KEEP,
+                request
+            )
+            Log.d(TAG, "One-shot background widget refresh enqueued")
+        }
 
         /**
          * Schedules the periodic refresh worker.
@@ -48,6 +67,10 @@ class WidgetRefreshWorker(
         fun schedule(context: Context) {
             val request = PeriodicWorkRequestBuilder<WidgetRefreshWorker>(
                 15, TimeUnit.MINUTES
+            ).setConstraints(
+                Constraints.Builder()
+                    .setRequiredNetworkType(NetworkType.CONNECTED)
+                    .build()
             ).build()
 
             WorkManager.getInstance(context).enqueueUniquePeriodicWork(
@@ -55,7 +78,7 @@ class WidgetRefreshWorker(
                 ExistingPeriodicWorkPolicy.KEEP,
                 request
             )
-            Log.d(TAG, "Periodic refresh scheduled (every 15 min)")
+            Log.d(TAG, "Periodic refresh scheduled (every 15 min, connected only)")
         }
 
         /**
@@ -66,6 +89,7 @@ class WidgetRefreshWorker(
          */
         fun cancel(context: Context) {
             WorkManager.getInstance(context).cancelUniqueWork(UNIQUE_WORK_NAME)
+            WorkManager.getInstance(context).cancelUniqueWork(UNIQUE_ONESHOT_NAME)
             Log.d(TAG, "Periodic refresh cancelled (foreground service active)")
         }
     }

@@ -3,9 +3,7 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.hilt)
     alias(libs.plugins.compose.compiler)
-    alias(libs.plugins.ksp)
 }
 
 // Sonos Cloud API credentials — loaded from local.properties (gitignored)
@@ -29,7 +27,8 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -48,7 +47,7 @@ android {
     }
 
     // Built-in Kotlin supports Kotlin source directories directly.
-    sourceSets.getByName("test").kotlin.srcDir("src/test/kotlin")
+    sourceSets.getByName("test").kotlin.directories.add("src/test/kotlin")
 
     testOptions {
         // The SOAP transport logs through android.util.Log. Returning defaults
@@ -69,10 +68,6 @@ dependencies {
     implementation(libs.glance.appwidget)
     implementation(libs.glance.material3)
 
-    // Hilt (dependency injection)
-    implementation(libs.hilt.android)
-    ksp(libs.hilt.compiler)
-
     // Kotlin Coroutines
     implementation(libs.coroutines.android)
 
@@ -88,9 +83,6 @@ dependencies {
     // Palette (album art color extraction)
     implementation(libs.palette)
 
-    // Encrypted storage (OAuth token storage)
-    implementation(libs.security.crypto)
-
     // WorkManager (idle-mode periodic updates)
     implementation(libs.work.runtime)
 
@@ -100,6 +92,7 @@ dependencies {
     // Jetpack Compose (companion app UI only — NOT for widget code)
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.material3)
+    implementation(libs.compose.material.icons.core)
     implementation(libs.compose.ui)
     implementation(libs.compose.ui.tooling.preview)
     debugImplementation(libs.compose.ui.tooling)
@@ -111,6 +104,7 @@ dependencies {
     // AndroidX Core
     implementation(libs.core.ktx)
     implementation(libs.lifecycle.runtime.ktx)
+    implementation(libs.lifecycle.viewmodel.ktx)
 
     testImplementation(libs.junit)
     testImplementation(libs.json)

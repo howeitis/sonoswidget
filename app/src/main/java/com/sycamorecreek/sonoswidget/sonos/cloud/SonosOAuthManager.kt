@@ -1,10 +1,14 @@
 package com.sycamorecreek.sonoswidget.sonos.cloud
 
 import android.content.Context
-import android.net.Uri
 import android.util.Log
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.core.net.toUri
+import com.sycamorecreek.sonoswidget.sonos.awaitResponse
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
@@ -28,12 +32,16 @@ import java.util.concurrent.TimeUnit
  * Token refresh is handled automatically by [ensureValidToken].
  */
 class SonosOAuthManager(
-    private val tokenStore: TokenStore,
+    private val tokenStore: OAuthTokenStorage,
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(10, TimeUnit.SECONDS)
-        .build()
+        .build(),
+    private val tokenUrl: String = TOKEN_URL
 ) {
+
+    /** Serializes token refreshes so rotating refresh tokens cannot race and revoke each other. */
+    private val refreshMutex = Mutex()
 
     companion object {
         private const val TAG = "SonosOAuthManager"
@@ -66,7 +74,7 @@ class SonosOAuthManager(
         // while the Custom Tab is in the foreground (the common real-world path).
         tokenStore.pendingOAuthState = state
 
-        val authUrl = Uri.parse(AUTH_BASE).buildUpon()
+        val authUrl = AUTH_BASE.toUri().buildUpon()
             .appendQueryParameter("client_id", CLIENT_ID)
             .appendQueryParameter("response_type", "code")
             .appendQueryParameter("state", state)
@@ -74,7 +82,7 @@ class SonosOAuthManager(
             .appendQueryParameter("redirect_uri", REDIRECT_URI)
             .build()
 
-        Log.d(TAG, "Launching OAuth: $authUrl")
+        Log.d(TAG, "Launching Sonos OAuth Custom Tab")
 
         val customTabsIntent = CustomTabsIntent.Builder().build()
         customTabsIntent.launchUrl(context, authUrl)
@@ -99,13 +107,13 @@ class SonosOAuthManager(
             .build()
 
         val request = Request.Builder()
-            .url(TOKEN_URL)
+            .url(tokenUrl)
             .addHeader("Content-Type", "application/x-www-form-urlencoded")
             .post(formBody)
             .build()
 
         try {
-            httpClient.newCall(request).execute().use { response ->
+            httpClient.newCall(request).awaitResponse().use { response ->
                 if (!response.isSuccessful) {
                     Log.e(TAG, "Token exchange failed: HTTP ${response.code} — ${response.body?.string()}")
                     return@withContext false
@@ -122,6 +130,8 @@ class SonosOAuthManager(
                 Log.d(TAG, "OAuth tokens obtained successfully")
                 true
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: IOException) {
             Log.e(TAG, "Token exchange network error", e)
             false
@@ -136,7 +146,11 @@ class SonosOAuthManager(
      *
      * @return true if the token was refreshed successfully
      */
-    suspend fun refreshAccessToken(): Boolean = withContext(Dispatchers.IO) {
+    suspend fun refreshAccessToken(): Boolean = refreshMutex.withLock {
+        refreshAccessTokenLocked()
+    }
+
+    private suspend fun refreshAccessTokenLocked(): Boolean = withContext(Dispatchers.IO) {
         val refreshToken = tokenStore.refreshToken
         if (refreshToken == null) {
             Log.w(TAG, "No refresh token available")
@@ -151,13 +165,13 @@ class SonosOAuthManager(
             .build()
 
         val request = Request.Builder()
-            .url(TOKEN_URL)
+            .url(tokenUrl)
             .addHeader("Content-Type", "application/x-www-form-urlencoded")
             .post(formBody)
             .build()
 
         try {
-            httpClient.newCall(request).execute().use { response ->
+            httpClient.newCall(request).awaitResponse().use { response ->
                 if (!response.isSuccessful) {
                     Log.e(TAG, "Token refresh failed: HTTP ${response.code} — ${response.body?.string()}")
                     if (response.code == 401) {
@@ -178,6 +192,8 @@ class SonosOAuthManager(
                 Log.d(TAG, "Access token refreshed successfully")
                 true
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: IOException) {
             Log.e(TAG, "Token refresh network error", e)
             false
@@ -189,17 +205,43 @@ class SonosOAuthManager(
 
     /**
      * Ensures a valid access token is available, refreshing if needed.
+     * Serializes refreshes so concurrent callers coalesce onto one request.
      *
      * @return A valid access token, or null if login is required
      */
     suspend fun ensureValidToken(): String? {
         if (!tokenStore.isLoggedIn) return null
-
-        if (tokenStore.isAccessTokenExpired) {
-            if (!refreshAccessToken()) return null
+        if (!tokenStore.isAccessTokenExpired) {
+            tokenStore.accessToken?.let { return it }
         }
 
-        return tokenStore.accessToken
+        return refreshMutex.withLock {
+            if (!tokenStore.isLoggedIn) return@withLock null
+            if (!tokenStore.isAccessTokenExpired) {
+                tokenStore.accessToken?.let { return@withLock it }
+            }
+            if (!refreshAccessTokenLocked()) return@withLock null
+            tokenStore.accessToken
+        }
+    }
+
+    /**
+     * Forces a single refresh after an HTTP 401 for [failedAccessToken]. If
+     * another caller already rotated past [failedAccessToken] while waiting for
+     * the lock, reuses the fresh token instead of issuing a duplicate refresh.
+     */
+    suspend fun forceRefreshToken(failedAccessToken: String): String? {
+        if (!tokenStore.isLoggedIn) return null
+
+        return refreshMutex.withLock {
+            if (!tokenStore.isLoggedIn) return@withLock null
+            val current = tokenStore.accessToken
+            if (current != null && current != failedAccessToken && !tokenStore.isAccessTokenExpired) {
+                return@withLock current
+            }
+            if (!refreshAccessTokenLocked()) return@withLock null
+            tokenStore.accessToken
+        }
     }
 
     /**

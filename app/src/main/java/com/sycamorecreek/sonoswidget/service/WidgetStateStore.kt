@@ -42,6 +42,11 @@ object WidgetStateStore {
 
     /** Glance Preferences key holding the serialized widget state JSON. */
     val STATE_KEY = stringPreferencesKey("sonos_widget_state")
+    /** Compact key storing the last active zone ID so pushState avoids deserializing full JSON. */
+    private val LAST_TARGET_ZONE_ID_KEY = stringPreferencesKey("last_target_zone_id")
+
+    @Volatile private var lastPublishedVisible: SonosWidgetState? = null
+    @Volatile private var lastPublishedGlanceIds: Set<androidx.glance.GlanceId> = emptySet()
 
     /**
      * Identifies the process that published a state.
@@ -55,15 +60,29 @@ object WidgetStateStore {
     private val sessionId: String = UUID.randomUUID().toString()
 
     /**
-     * Pushes a new state to all widget instances and triggers refresh.
-     *
-     * 1. Serializes the state to JSON
-     * 2. Writes to each widget's Glance Preferences
-     * 3. Calls update() to trigger provideGlance()
+     * Produces a canonical state containing only fields that can affect widget
+     * rendering, stripping poll-only timestamps so unchanged states can skip
+     * redundant DataStore writes and Glance RemoteViews IPC.
+     */
+    internal fun visibleStateOf(state: SonosWidgetState): SonosWidgetState {
+        val normalizedTrack = if (state.currentTrack.durationMs <= 0L) {
+            state.currentTrack.copy(elapsedMs = 0L)
+        } else {
+            state.currentTrack
+        }
+        return state.copy(
+            currentTrack = normalizedTrack,
+            lastUpdatedMs = 0L,
+            lastEssentialRefreshMs = 0L
+        )
+    }
+
+    /**
+     * Pushes a new state to all widget instances and triggers refresh when the
+     * visible widget state (or active widget set) has actually changed.
      */
     suspend fun pushState(context: Context, state: SonosWidgetState) {
         val startedAtMs = SystemClock.elapsedRealtime()
-        val json = serialize(state)
         val manager = GlanceAppWidgetManager(context)
         val glanceIds = manager.getGlanceIds(SonosWidget::class.java)
 
@@ -72,14 +91,19 @@ object WidgetStateStore {
             return
         }
 
+        val visible = visibleStateOf(state)
+        val glanceIdSet = glanceIds.toSet()
+        if (visible == lastPublishedVisible && glanceIdSet == lastPublishedGlanceIds) {
+            return
+        }
+
+        val json = serialize(state)
         val widget = SonosWidget()
+        var allSucceeded = true
         for (glanceId in glanceIds) {
             try {
                 updateAppWidgetState(context, glanceId) { prefs ->
-                    val previousTargetId = prefs[STATE_KEY]
-                        ?.let(::deserialize)
-                        ?.activeZone
-                        ?.id
+                    val previousTargetId = prefs[LAST_TARGET_ZONE_ID_KEY]
                     // Group selection is per widget, but its destination is
                     // shared. Never allow a draft created for room A to be
                     // applied after the shared target has moved to room B.
@@ -91,11 +115,18 @@ object WidgetStateStore {
                         prefs.remove(GROUPING_DRAFT_TARGET_KEY)
                     }
                     prefs[STATE_KEY] = json
+                    prefs[LAST_TARGET_ZONE_ID_KEY] = state.activeZone.id
                 }
                 widget.update(context, glanceId)
             } catch (e: Exception) {
+                allSucceeded = false
                 Log.e(TAG, "Failed to update widget $glanceId", e)
             }
+        }
+
+        if (allSucceeded) {
+            lastPublishedVisible = visible
+            lastPublishedGlanceIds = glanceIdSet
         }
 
         Log.d(
@@ -158,14 +189,14 @@ object WidgetStateStore {
     }
 
     /**
-     * Decodes state for an existing widget render. Pending operations are part of
-     * the display contract: Glance can read this value several times while the
-     * same process is still executing a favorite or grouping request.
+     * Decodes state for an existing widget render (round-trip fidelity for tests/fixtures).
      */
-    fun deserialize(json: String): SonosWidgetState {
+    fun deserialize(json: String): SonosWidgetState = parseState(json).first
+
+    private fun parseState(json: String): Pair<SonosWidgetState, String?> {
         return try {
             val obj = JSONObject(json)
-            SonosWidgetState(
+            val state = SonosWidgetState(
                 playbackState = enumOrNull<PlaybackState>(
                     obj.optString("playbackState", "STOPPED")
                 ) ?: PlaybackState.STOPPED,
@@ -177,17 +208,13 @@ object WidgetStateStore {
                 favorites = deserializeFavoriteList(obj.optJSONArray("favorites")),
                 quickPlay = deserializeFavoriteList(obj.optJSONArray("quickPlay")),
                 currentSource = obj.optString("currentSource", ""),
-                connectionMode = try {
-                    ConnectionMode.valueOf(obj.optString("connectionMode", "DISCONNECTED"))
-                } catch (_: Exception) {
-                    ConnectionMode.DISCONNECTED
-                },
+                connectionMode = enumOrNull<ConnectionMode>(
+                    obj.optString("connectionMode", "DISCONNECTED")
+                ) ?: ConnectionMode.DISCONNECTED,
                 shuffleEnabled = obj.optBoolean("shuffleEnabled", false),
-                repeatMode = try {
-                    RepeatMode.valueOf(obj.optString("repeatMode", "NONE"))
-                } catch (_: Exception) {
-                    RepeatMode.NONE
-                },
+                repeatMode = enumOrNull<RepeatMode>(
+                    obj.optString("repeatMode", "NONE")
+                ) ?: RepeatMode.NONE,
                 colorPalette = deserializeColorPalette(obj.optJSONObject("colorPalette")),
                 artworkVersion = if (obj.isNull("artworkVersion")) null else obj.optString("artworkVersion"),
                 volumeMuted = obj.optBoolean("volumeMuted", false),
@@ -204,9 +231,11 @@ object WidgetStateStore {
                 offlineSpeakerIds = deserializeStringSet(obj.optJSONArray("offlineSpeakerIds")),
                 lastUpdatedMs = obj.optLong("lastUpdatedMs", 0L)
             )
+            val publisherSession = obj.optString("sessionId").takeIf { it.isNotEmpty() }
+            state to publisherSession
         } catch (e: Exception) {
             Log.e(TAG, "Failed to deserialize widget state", e)
-            SonosWidgetState()
+            SonosWidgetState() to null
         }
     }
 
@@ -309,20 +338,14 @@ object WidgetStateStore {
     private fun serializeColorPalette(palette: WidgetColorPalette): JSONObject =
         JSONObject().apply {
             put("background", palette.background)
-            put("textPrimary", palette.textPrimary)
-            put("textSecondary", palette.textSecondary)
             put("accent", palette.accent)
-            put("chipBackground", palette.chipBackground)
         }
 
     private fun deserializeColorPalette(obj: JSONObject?): WidgetColorPalette {
         if (obj == null) return WidgetColorPalette()
         return WidgetColorPalette(
             background = obj.optString("background", "#1E1E2E"),
-            textPrimary = obj.optString("textPrimary", "#FFFFFF"),
-            textSecondary = obj.optString("textSecondary", "#B0B0C0"),
-            accent = obj.optString("accent", "#6C63FF"),
-            chipBackground = obj.optString("chipBackground", "#3E3E5E")
+            accent = obj.optString("accent", "#6C63FF")
         )
     }
 
@@ -355,30 +378,21 @@ object WidgetStateStore {
     }
 
     /**
-     * Decodes state for the widget to render.
+     * Decodes state for the widget to render in a single JSON pass.
      *
      * Within the publishing process this keeps pending operations, so ordinary
      * re-renders during a slow favorite or grouping request still show their
-     * feedback. State left behind by an earlier process is a different case:
-     * its operations can never resolve, so they are dropped and the next poll
-     * reconciles. State written before session identity existed is treated as
-     * an earlier process, which is what it is.
+     * feedback. State left behind by an earlier process drops pending operations
+     * so stale banners can never outlive the process that started them.
      */
     fun deserializeForDisplay(json: String): SonosWidgetState {
-        val state = deserialize(json)
+        val (state, publisherSession) = parseState(json)
         if (state.pendingOperations.isEmpty()) return state
-        return if (publishingSessionOf(json) == sessionId) {
+        return if (publisherSession == sessionId) {
             state
         } else {
             state.copy(pendingOperations = emptyList())
         }
-    }
-
-    private fun publishingSessionOf(json: String): String? = try {
-        JSONObject(json).optString("sessionId").takeIf { it.isNotEmpty() }
-    } catch (e: Exception) {
-        Log.e(TAG, "Failed to read the publishing session", e)
-        null
     }
 
     private fun serializeCapabilities(capabilities: WidgetCapabilities): JSONObject = JSONObject().apply {

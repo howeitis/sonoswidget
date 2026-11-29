@@ -1,5 +1,6 @@
 package com.sycamorecreek.sonoswidget.data
 
+import com.sycamorecreek.sonoswidget.widget.PendingWidgetOperation
 import com.sycamorecreek.sonoswidget.widget.SonosWidgetState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -56,6 +57,17 @@ internal class WidgetStatePublisher(
         newState: SonosWidgetState,
         fields: Set<WidgetStateRevisionPolicy.Field> = WidgetStateRevisionPolicy.Field.entries.toSet(),
         ownership: WidgetStateRevisionPolicy.Ownership? = null
+    ): Boolean = update(fields, ownership) { newState }
+
+    /**
+     * Atomically transforms the latest state under the publication lock and
+     * merges only [fields] into it. Prefer this over reading [current] outside
+     * the lock so narrow status/operation patches never clobber concurrent writes.
+     */
+    suspend fun update(
+        fields: Set<WidgetStateRevisionPolicy.Field>,
+        ownership: WidgetStateRevisionPolicy.Ownership? = null,
+        transform: (SonosWidgetState) -> SonosWidgetState
     ): Boolean = mutex.withLock {
         if (ownership != null && fields.any { !revisions.stillOwns(ownership, it) }) {
             return@withLock false
@@ -63,7 +75,41 @@ internal class WidgetStatePublisher(
         // An owned write keeps its claim so the operation can still roll itself
         // back later; only unowned writes retire older snapshots.
         if (ownership == null) revisions.record(fields)
-        write(mergeStateFields(_state.value, newState, fields))
+        val currentState = _state.value
+        write(mergeStateFields(currentState, transform(currentState), fields))
+        true
+    }
+
+    /** Records an in-flight operation without touching non-status fields. */
+    suspend fun addPendingOperation(operation: PendingWidgetOperation): Boolean =
+        update(setOf(WidgetStateRevisionPolicy.Field.STATUS)) { current ->
+            current.copy(
+                pendingOperations = current.pendingOperations.filterNot { it.id == operation.id } + operation
+            )
+        }
+
+    /**
+     * Retires [operationId] once its request completes, fails, or is cancelled.
+     * Skips publication when the operation is already gone (for example,
+     * superseded by a room switch).
+     */
+    suspend fun retirePendingOperation(operationId: String): Boolean =
+        retirePendingOperations { it.id == operationId }
+
+    /**
+     * Retires every pending operation matching [predicate]. Returns false and
+     * avoids a redundant widget write when nothing matched.
+     */
+    suspend fun retirePendingOperations(
+        predicate: (PendingWidgetOperation) -> Boolean
+    ): Boolean = mutex.withLock {
+        val currentState = _state.value
+        val remaining = currentState.pendingOperations.filterNot(predicate)
+        if (remaining.size == currentState.pendingOperations.size) {
+            return@withLock false
+        }
+        revisions.record(setOf(WidgetStateRevisionPolicy.Field.STATUS))
+        write(currentState.copy(pendingOperations = remaining))
         true
     }
 
@@ -108,10 +154,12 @@ internal class WidgetStatePublisher(
         if (WidgetStateRevisionPolicy.Field.PLAYBACK in fields) {
             merged = merged.copy(
                 playbackState = incoming.playbackState,
-                volumeMuted = incoming.volumeMuted,
                 shuffleEnabled = incoming.shuffleEnabled,
                 repeatMode = incoming.repeatMode
             )
+        }
+        if (WidgetStateRevisionPolicy.Field.MUTE in fields) {
+            merged = merged.copy(volumeMuted = incoming.volumeMuted)
         }
         if (WidgetStateRevisionPolicy.Field.VOLUME in fields) merged = merged.copy(volume = incoming.volume)
         if (WidgetStateRevisionPolicy.Field.ENRICHMENT in fields) {

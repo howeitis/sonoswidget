@@ -25,6 +25,8 @@ class WidgetStateMapperTest {
         assertTrue(capabilities.canPrevious)
         assertTrue(capabilities.canNext)
         assertTrue(capabilities.canChangeVolume)
+        assertTrue(capabilities.canShuffle)
+        assertTrue(capabilities.canRepeat)
         assertFalse(capabilities.canSeek)
         assertFalse(capabilities.canMute)
         assertFalse(capabilities.canViewQueue)

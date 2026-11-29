@@ -24,11 +24,6 @@ import com.sycamorecreek.sonoswidget.R
 /**
  * Mini (~240x80dp) immersive widget layout for the lock screen and
  * hyper-compact grid placements.
- *
- * Single row: album art thumbnail, track title + room, and play/pause.
- * Next is intentionally omitted at the minimum supported width so metadata
- * stays readable. Shares the "glass on art" design system with the larger
- * layouts via [ImmersiveSurface] and [WidgetTheme].
  */
 @GlanceComposable
 @androidx.compose.runtime.Composable
@@ -37,12 +32,7 @@ fun MiniLayout(
     albumArt: Bitmap? = null,
     background: Bitmap? = null
 ) {
-    val isDisconnected = state.connectionMode == ConnectionMode.DISCONNECTED
-    val isSwitchingRoom = state.pendingOperations.any { it.type == WidgetOperationType.SWITCHING_ROOM }
-    val isApplyingGrouping = state.pendingOperations.any { it.type == WidgetOperationType.APPLYING_GROUPING }
-    val controlsDisabled = isDisconnected || state.isOffline || state.isRateLimited || state.isUpdating ||
-        isSwitchingRoom || isApplyingGrouping
-    val hasTrack = state.currentTrack.name.isNotBlank()
+    val presentation = WidgetPresentationModel.from(state, compactSearchingCopy = true)
 
     ImmersiveSurface(background = background, palette = state.colorPalette) {
         Row(
@@ -55,25 +45,14 @@ fun MiniLayout(
                 albumArt = albumArt,
                 state = state,
                 size = 56.dp,
-                hasTrack = hasTrack,
-                // Mini already dedicates its two text lines to status and room.
-                // Repeating a badge over 56dp art obscures the device affordance.
-                showStatusBadge = false
+                hasTrack = presentation.hasTrack
             )
 
             Spacer(modifier = GlanceModifier.width(10.dp))
 
             Column(modifier = GlanceModifier.defaultWeight()) {
                 Text(
-                    // While reconnecting, keep showing the last-known track —
-                    // the art badge carries the status signal.
-                    text = when {
-                        state.isOffline && !hasTrack -> "Offline"
-                        isDisconnected && !hasTrack -> "Searching…"
-                        state.currentSource == "TV" -> "TV Audio"
-                        hasTrack -> state.currentTrack.name
-                        else -> "Nothing playing"
-                    },
+                    text = presentation.title,
                     style = TextStyle(
                         color = ColorProvider(WidgetTheme.TextPrimary),
                         fontSize = 13.sp,
@@ -83,16 +62,7 @@ fun MiniLayout(
                 )
                 Spacer(modifier = GlanceModifier.height(2.dp))
                 Text(
-                    text = when {
-                        isDisconnected && state.isReconnecting -> "Reconnecting…"
-                        isApplyingGrouping -> "Applying speaker grouping…"
-                        isSwitchingRoom -> "Switching room…"
-                        state.pendingOperations.any { it.type == WidgetOperationType.LOADING_FAVORITE } -> "Preparing favorite…"
-                        isDisconnected -> "Check Wi-Fi connection"
-                        state.activeZone.displayName.isNotBlank() -> state.activeZone.displayName
-                        state.currentTrack.artist.isNotBlank() -> state.currentTrack.artist
-                        else -> "Sonos"
-                    },
+                    text = presentation.miniSubtitle,
                     style = TextStyle(
                         color = ColorProvider(WidgetTheme.TextSecondary),
                         fontSize = 11.sp,
@@ -104,7 +74,6 @@ fun MiniLayout(
 
             Spacer(modifier = GlanceModifier.width(8.dp))
 
-            // Too small for quick-play chips; keep only the scan.
             if (IdleActionsPolicy.showFindPlaying(state)) {
                 GlassIconButton(
                     resId = R.drawable.ic_search,
@@ -120,12 +89,13 @@ fun MiniLayout(
 
             PlayPauseButton(
                 isPlaying = state.playbackState == PlaybackState.PLAYING,
-                enabled = !controlsDisabled && state.capabilities.canPlayPause,
-                action = actionRunCallback<PlayPauseAction>(actionParametersOf(TARGET_ZONE_KEY to state.activeZone.id)),
+                enabled = !presentation.controlsDisabled && state.capabilities.canPlayPause,
+                action = actionRunCallback<PlayPauseAction>(
+                    actionParametersOf(TARGET_ZONE_KEY to state.activeZone.id)
+                ),
                 size = 40.dp,
                 iconSize = 20.dp
             )
-
         }
     }
 }

@@ -123,6 +123,34 @@ class WidgetStateStoreTest {
         assertTrue(WidgetStateStore.deserializeForDisplay(json).pendingOperations.isEmpty())
     }
 
+    @Test
+    fun `visibleStateOf ignores poll timestamps and live-stream elapsed time`() {
+        val base = SonosWidgetState(
+            playbackState = PlaybackState.PLAYING,
+            currentTrack = Track(name = "Live Radio", durationMs = 0L, elapsedMs = 10_000L),
+            lastUpdatedMs = 1_000L,
+            lastEssentialRefreshMs = 1_000L
+        )
+        val later = base.copy(
+            currentTrack = base.currentTrack.copy(elapsedMs = 42_000L),
+            lastUpdatedMs = 9_000L,
+            lastEssentialRefreshMs = 9_000L
+        )
+
+        assertEquals(WidgetStateStore.visibleStateOf(base), WidgetStateStore.visibleStateOf(later))
+    }
+
+    @Test
+    fun `visibleStateOf preserves elapsed progress when track duration is known`() {
+        val t1 = SonosWidgetState(
+            playbackState = PlaybackState.PLAYING,
+            currentTrack = Track(name = "Song", durationMs = 180_000L, elapsedMs = 10_000L)
+        )
+        val t2 = t1.copy(currentTrack = t1.currentTrack.copy(elapsedMs = 12_000L))
+
+        assertFalse(WidgetStateStore.visibleStateOf(t1) == WidgetStateStore.visibleStateOf(t2))
+    }
+
     private val loadingFavoriteState = SonosWidgetState(
         playbackState = PlaybackState.PLAYING,
         pendingOperations = listOf(

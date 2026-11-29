@@ -12,6 +12,7 @@ import coil.request.SuccessResult
 import coil.size.Size
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.Files
@@ -43,23 +44,34 @@ object AlbumArtLoader {
     private const val DISK_CACHE_DIR = "image_cache"
     private const val DISK_CACHE_MAX_SIZE = 50L * 1024 * 1024 // 50 MB per PRD
 
-    // Track the last URL to avoid redundant fetches
-    private var lastArtKey: String? = null
-    private var cachedBitmap: Bitmap? = null
+    // Track the last URL to avoid redundant fetches and disk decodes
+    @Volatile private var lastArtKey: String? = null
+    @Volatile private var cachedBitmap: Bitmap? = null
+    @Volatile private var diskCacheStamp: Long = 0L
+    @Volatile private var diskCacheBitmap: Bitmap? = null
+    @Volatile private var sharedHttpClient: OkHttpClient? = null
+    @Volatile private var imageLoader: ImageLoader? = null
 
-    private var imageLoader: ImageLoader? = null
+    /** Supplies the app's shared OkHttpClient so Coil reuses its connection pool. */
+    fun configureHttpClient(client: OkHttpClient) {
+        sharedHttpClient = client
+    }
 
     private fun getImageLoader(context: Context): ImageLoader {
-        return imageLoader ?: ImageLoader.Builder(context.applicationContext)
-            .crossfade(false)
-            .diskCache {
-                DiskCache.Builder()
-                    .directory(File(context.cacheDir, DISK_CACHE_DIR))
-                    .maxSizeBytes(DISK_CACHE_MAX_SIZE)
-                    .build()
-            }
-            .build()
-            .also { imageLoader = it }
+        imageLoader?.let { return it }
+        return synchronized(this) {
+            imageLoader ?: ImageLoader.Builder(context.applicationContext)
+                .apply { sharedHttpClient?.let { okHttpClient(it) } }
+                .crossfade(false)
+                .diskCache {
+                    DiskCache.Builder()
+                        .directory(File(context.cacheDir, DISK_CACHE_DIR))
+                        .maxSizeBytes(DISK_CACHE_MAX_SIZE)
+                        .build()
+                }
+                .build()
+                .also { imageLoader = it }
+        }
     }
 
     /**
@@ -107,19 +119,22 @@ object AlbumArtLoader {
     }
 
     /**
-     * Loads the most recently cached album art from disk.
-     *
-     * Called by SonosWidget.provideGlance() to display art without
-     * making a network call in the widget rendering path.
-     *
-     * @return The cached bitmap, or null if no art is cached
+     * Loads the most recently cached album art from disk, memoized against the
+     * file's modification timestamp so repeated responsive Glance compositions
+     * do not re-decode the WebP from flash.
      */
     fun loadFromDisk(context: Context): Bitmap? {
         val file = artFile(context)
         if (!file.exists()) return null
 
+        val stamp = file.lastModified()
+        diskCacheBitmap?.let { if (stamp == diskCacheStamp && !it.isRecycled) return it }
+
         return try {
-            BitmapFactory.decodeFile(file.absolutePath)
+            BitmapFactory.decodeFile(file.absolutePath)?.also {
+                diskCacheBitmap = it
+                diskCacheStamp = stamp
+            }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to read cached album art", e)
             null
@@ -132,6 +147,8 @@ object AlbumArtLoader {
     fun clearCache(context: Context) {
         lastArtKey = null
         cachedBitmap = null
+        diskCacheBitmap = null
+        diskCacheStamp = 0L
         val file = artFile(context)
         if (file.exists()) {
             file.delete()
@@ -164,6 +181,8 @@ object AlbumArtLoader {
         // Clear in-memory state
         lastArtKey = null
         cachedBitmap = null
+        diskCacheBitmap = null
+        diskCacheStamp = 0L
 
         // Clear Coil disk cache
         imageLoader?.diskCache?.clear()
@@ -219,8 +238,8 @@ object AlbumArtLoader {
                 .data(url)
                 .size(Size(ART_SIZE_PX, ART_SIZE_PX))
                 .allowHardware(false) // Need software bitmap for Palette + file save
-                .memoryCachePolicy(CachePolicy.DISABLED) // We cache via lastArtUrl
-                .diskCachePolicy(CachePolicy.DISABLED)   // Avoid stale Coil cache
+                .memoryCachePolicy(CachePolicy.DISABLED) // We cache one foreground bitmap directly
+                .diskCachePolicy(CachePolicy.ENABLED)    // Reuse Coil's 50 MB disk cache across track replays
                 .build()
 
             val result = loader.execute(request)
@@ -246,6 +265,8 @@ object AlbumArtLoader {
                 bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSY, 80, out)
             }
             moveCompletedFile(temp, file)
+            diskCacheBitmap = bitmap
+            diskCacheStamp = file.lastModified()
         } catch (e: Exception) {
             Log.e(TAG, "Failed to save album art to disk", e)
         }

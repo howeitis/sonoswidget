@@ -9,9 +9,11 @@ package com.sycamorecreek.sonoswidget.data
  * value only while it still owns that claim.
  */
 internal class WidgetStateRevisionPolicy {
-    enum class Field { PLAYBACK, VOLUME, MEDIA, ENRICHMENT, ARTWORK, ROOM, STATUS }
+    enum class Field { PLAYBACK, MUTE, VOLUME, MEDIA, ENRICHMENT, ARTWORK, ROOM, STATUS }
 
+    @ConsistentCopyVisibility
     data class Snapshot internal constructor(internal val revisions: Map<Field, Long>)
+    @ConsistentCopyVisibility
     data class Ownership internal constructor(
         internal val operationId: Long,
         internal val revisions: Map<Field, Long>
