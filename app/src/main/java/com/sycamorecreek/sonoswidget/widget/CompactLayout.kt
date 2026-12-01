@@ -3,10 +3,12 @@ package com.sycamorecreek.sonoswidget.widget
 import android.graphics.Bitmap
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.datastore.preferences.core.Preferences
 import androidx.glance.GlanceComposable
 import androidx.glance.GlanceModifier
 import androidx.glance.action.actionParametersOf
 import androidx.glance.appwidget.action.actionRunCallback
+import androidx.glance.currentState
 import androidx.glance.layout.Alignment
 import androidx.glance.layout.Box
 import androidx.glance.layout.Column
@@ -17,8 +19,6 @@ import androidx.glance.layout.fillMaxWidth
 import androidx.glance.layout.height
 import androidx.glance.layout.padding
 import androidx.glance.layout.width
-import androidx.glance.semantics.contentDescription
-import androidx.glance.semantics.semantics
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
@@ -27,14 +27,6 @@ import com.sycamorecreek.sonoswidget.R
 
 /**
  * Half-size (4x2) immersive widget layout.
- *
- * Same "glass on art" design system as [ExpandedLayout], condensed:
- * album art left, track info + progress + transport right. Group editing is
- * intentionally kept out of this bounded layout; it belongs to the expanded
- * "Play in…" surface where Apply/Cancel can be represented safely.
- *
- * Colors come from [WidgetTheme] — white-alpha glass over the blurred
- * album-art background so the widget stays legible on any artwork.
  */
 @GlanceComposable
 @androidx.compose.runtime.Composable
@@ -43,14 +35,9 @@ fun CompactLayout(
     albumArt: Bitmap? = null,
     background: Bitmap? = null
 ) {
-    val prefs = androidx.glance.currentState<androidx.datastore.preferences.core.Preferences>()
-    val showRoomSelector = prefs[androidx.datastore.preferences.core.booleanPreferencesKey("show_room_selector")] ?: false
-    val isDisconnected = state.connectionMode == ConnectionMode.DISCONNECTED
-    val isSwitchingRoom = state.pendingOperations.any { it.type == WidgetOperationType.SWITCHING_ROOM }
-    val isApplyingGrouping = state.pendingOperations.any { it.type == WidgetOperationType.APPLYING_GROUPING }
-    val controlsDisabled = isDisconnected || state.isOffline || state.isRateLimited || state.isUpdating ||
-        isSwitchingRoom || isApplyingGrouping
-    val hasTrack = state.currentTrack.name.isNotBlank()
+    val prefs = currentState<Preferences>()
+    val showRoomSelector = prefs[SHOW_ROOM_SELECTOR_KEY] ?: false
+    val presentation = WidgetPresentationModel.from(state)
     val palette = state.colorPalette
 
     ImmersiveSurface(background = background, palette = palette) {
@@ -60,8 +47,6 @@ fun CompactLayout(
                 .padding(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-
-            // ── Inline error banner (auto-dismissed after 5s by service) ──
             if (state.errorMessage != null) {
                 InlineErrorBanner(state.errorMessage, actionRunCallback<RefreshStatusAction>())
                 Spacer(modifier = GlanceModifier.height(6.dp))
@@ -70,152 +55,132 @@ fun CompactLayout(
             if (showRoomSelector) {
                 CompactRoomSelector(state)
             } else {
-            // ── Main content row: art + track info + controls ──
-            Row(
-                modifier = GlanceModifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                AlbumArtWithBadge(
-                    albumArt = albumArt,
-                    state = state,
-                    size = 86.dp,
-                    hasTrack = hasTrack,
-                    // Compact has a dedicated title, subtitle, and recovery
-                    // area; a second badge at this size hides the art/icon.
-                    showStatusBadge = false
-                )
-
-                Spacer(modifier = GlanceModifier.width(12.dp))
-
-                Column(modifier = GlanceModifier.defaultWeight()) {
-                    // Track name
-                    Text(
-                        // While reconnecting, keep showing the last-known track —
-                        // the title/subtitle area carries the status signal.
-                        text = when {
-                            state.isOffline && !hasTrack -> "Offline"
-                            isDisconnected && !hasTrack -> "Searching for speakers…"
-                            state.currentSource == "TV" -> "TV Audio"
-                            hasTrack -> state.currentTrack.name
-                            else -> "Nothing playing"
-                        },
-                        style = TextStyle(
-                            color = ColorProvider(WidgetTheme.TextPrimary),
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        maxLines = 1
+                Row(
+                    modifier = GlanceModifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    AlbumArtWithBadge(
+                        albumArt = albumArt,
+                        state = state,
+                        size = 86.dp,
+                        hasTrack = presentation.hasTrack
                     )
 
-                    Spacer(modifier = GlanceModifier.height(2.dp))
+                    Spacer(modifier = GlanceModifier.width(12.dp))
 
-                    // Artist / subtitle
-                    Text(
-                        text = when {
-                            state.isOffline -> "No internet and no local network"
-                            state.isUpdating -> "Speaker is updating firmware…"
-                            isApplyingGrouping -> "Applying speaker grouping…"
-                            isSwitchingRoom -> "Switching room…"
-                            state.pendingOperations.any { it.type == WidgetOperationType.LOADING_FAVORITE } -> "Preparing favorite…"
-                            state.isRateLimited -> "Cloud API rate limited — retrying…"
-                            isDisconnected && state.isReconnecting -> "Reconnecting…"
-                            isDisconnected -> "Check Wi-Fi connection"
-                            state.currentTrack.artist.isNotBlank() -> state.currentTrack.artist
-                            else -> "Tap play to start"
-                        },
-                        style = TextStyle(
-                            color = ColorProvider(WidgetTheme.TextSecondary),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium
-                        ),
-                        maxLines = 1
-                    )
-
-                    // ── Static progress bar ──
-                    if (hasTrack && !controlsDisabled && state.capabilities.canSeek && state.currentTrack.durationMs > 0L) {
-                        Spacer(modifier = GlanceModifier.height(6.dp))
-                        StaticProgressBar(
-                            elapsedMs = state.currentTrack.elapsedMs,
-                            durationMs = state.currentTrack.durationMs,
-                            barHeight = 3.dp,
-                            showTimeLabels = false
-                        )
-                    }
-
-                    Spacer(modifier = GlanceModifier.height(4.dp))
-
-                    // Transport controls row
-                    Row(
-                        modifier = GlanceModifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        GlassIconButton(
-                            resId = R.drawable.ic_skip_previous,
-                            contentDescription = "Previous track",
-                            action = actionRunCallback<PreviousTrackAction>(actionParametersOf(TARGET_ZONE_KEY to state.activeZone.id)),
-                            enabled = !controlsDisabled && state.capabilities.canPrevious,
-                            boxSize = 40.dp,
-                            iconSize = 22.dp
+                    Column(modifier = GlanceModifier.defaultWeight()) {
+                        Text(
+                            text = presentation.title,
+                            style = TextStyle(
+                                color = ColorProvider(WidgetTheme.TextPrimary),
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            maxLines = 1
                         )
 
-                        Spacer(modifier = GlanceModifier.width(6.dp))
+                        Spacer(modifier = GlanceModifier.height(2.dp))
 
-                        PlayPauseButton(
-                            isPlaying = state.playbackState == PlaybackState.PLAYING,
-                            enabled = !controlsDisabled && state.capabilities.canPlayPause,
-                            action = actionRunCallback<PlayPauseAction>(actionParametersOf(TARGET_ZONE_KEY to state.activeZone.id)),
-                            size = 40.dp,
-                            iconSize = 20.dp
+                        Text(
+                            text = presentation.subtitle,
+                            style = TextStyle(
+                                color = ColorProvider(WidgetTheme.TextSecondary),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            ),
+                            maxLines = 1
                         )
 
-                        Spacer(modifier = GlanceModifier.width(6.dp))
+                        if (presentation.hasTrack &&
+                            !presentation.controlsDisabled &&
+                            state.capabilities.canSeek &&
+                            state.currentTrack.durationMs > 0L
+                        ) {
+                            Spacer(modifier = GlanceModifier.height(6.dp))
+                            StaticProgressBar(
+                                elapsedMs = state.currentTrack.elapsedMs,
+                                durationMs = state.currentTrack.durationMs,
+                                barHeight = 3.dp,
+                                showTimeLabels = false
+                            )
+                        }
 
-                        GlassIconButton(
-                            resId = R.drawable.ic_skip_next,
-                            contentDescription = "Next track",
-                            action = actionRunCallback<NextTrackAction>(actionParametersOf(TARGET_ZONE_KEY to state.activeZone.id)),
-                            enabled = !controlsDisabled && state.capabilities.canNext,
-                            boxSize = 40.dp,
-                            iconSize = 22.dp
-                        )
+                        Spacer(modifier = GlanceModifier.height(4.dp))
 
-                        Spacer(modifier = GlanceModifier.defaultWeight())
+                        Row(
+                            modifier = GlanceModifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            GlassIconButton(
+                                resId = R.drawable.ic_skip_previous,
+                                contentDescription = "Previous track",
+                                action = actionRunCallback<PreviousTrackAction>(
+                                    actionParametersOf(TARGET_ZONE_KEY to state.activeZone.id)
+                                ),
+                                enabled = !presentation.controlsDisabled && state.capabilities.canPrevious,
+                                boxSize = 40.dp,
+                                iconSize = 22.dp
+                            )
 
-                        // Room selector / volume indicator
-                        if (!controlsDisabled) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                val modeIcon = connectionModeIconRes(state.connectionMode)
-                                if (modeIcon != null) {
-                                    ThemedIcon(
-                                        resId = modeIcon,
-                                        size = 12.dp,
-                                        tint = WidgetTheme.TextTertiary
+                            Spacer(modifier = GlanceModifier.width(6.dp))
+
+                            PlayPauseButton(
+                                isPlaying = state.playbackState == PlaybackState.PLAYING,
+                                enabled = !presentation.controlsDisabled && state.capabilities.canPlayPause,
+                                action = actionRunCallback<PlayPauseAction>(
+                                    actionParametersOf(TARGET_ZONE_KEY to state.activeZone.id)
+                                ),
+                                size = 40.dp,
+                                iconSize = 20.dp
+                            )
+
+                            Spacer(modifier = GlanceModifier.width(6.dp))
+
+                            GlassIconButton(
+                                resId = R.drawable.ic_skip_next,
+                                contentDescription = "Next track",
+                                action = actionRunCallback<NextTrackAction>(
+                                    actionParametersOf(TARGET_ZONE_KEY to state.activeZone.id)
+                                ),
+                                enabled = !presentation.controlsDisabled && state.capabilities.canNext,
+                                boxSize = 40.dp,
+                                iconSize = 22.dp
+                            )
+
+                            Spacer(modifier = GlanceModifier.defaultWeight())
+
+                            if (!presentation.controlsDisabled) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    val modeIcon = connectionModeIconRes(state.connectionMode)
+                                    if (modeIcon != null) {
+                                        ThemedIcon(
+                                            resId = modeIcon,
+                                            size = 12.dp,
+                                            tint = WidgetTheme.TextTertiary
+                                        )
+                                        Spacer(modifier = GlanceModifier.width(4.dp))
+                                    }
+                                    GlassChip(
+                                        text = buildZoneLabel(state),
+                                        contentDescription = "Room: ${state.activeZone.displayName}. Tap to switch rooms",
+                                        action = actionRunCallback<ToggleRoomSelectorAction>(),
+                                        textColor = WidgetTheme.TextTertiary,
+                                        fontSize = 10,
+                                        horizontalPadding = 7.dp,
+                                        verticalPadding = 4.dp
                                     )
-                                    Spacer(modifier = GlanceModifier.width(4.dp))
                                 }
-                                GlassChip(
-                                    text = buildZoneLabel(state),
-                                    contentDescription = "Room: ${state.activeZone.displayName}. Tap to switch rooms",
-                                    action = actionRunCallback<ToggleRoomSelectorAction>(),
-                                    textColor = WidgetTheme.TextTertiary,
-                                    fontSize = 10,
-                                    horizontalPadding = 7.dp,
-                                    verticalPadding = 4.dp
-                                )
                             }
                         }
                     }
                 }
+
+                if (IdleActionsPolicy.isIdle(state)) {
+                    Spacer(modifier = GlanceModifier.height(8.dp))
+                    IdleActionsRow(state)
+                }
             }
 
-            // ── Idle shortcuts: find playing + quick-play favorites ──
-            if (IdleActionsPolicy.isIdle(state)) {
-                Spacer(modifier = GlanceModifier.height(8.dp))
-                IdleActionsRow(state)
-            }
-            }
-
-            // ── Permission hint (one-time, shown when local network denied) ──
             if (state.showPermissionHint) {
                 Spacer(modifier = GlanceModifier.height(6.dp))
                 PermissionHintBanner()
@@ -299,9 +264,6 @@ private fun CompactRoomSelector(state: SonosWidgetState) {
     }
 }
 
-/**
- * Builds the zone + volume label: "Living Room · 45%"
- */
 private fun buildZoneLabel(state: SonosWidgetState): String {
     val zoneName = state.activeZone.displayName.ifBlank { "Sonos" }
     return "$zoneName · ${state.volume}%"

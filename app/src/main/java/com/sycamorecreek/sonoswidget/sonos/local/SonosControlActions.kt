@@ -120,7 +120,7 @@ class SonosControlActions(
 
         return try {
             TransportSettings(
-                playMode = extractXmlValue(xml, "PlayMode") ?: "NORMAL"
+                playMode = SonosXmlParser.extractTagValue(xml, "PlayMode") ?: "NORMAL"
             )
         } catch (e: Exception) {
             Log.e(TAG, "Failed to parse GetTransportSettings", e)
@@ -145,10 +145,14 @@ class SonosControlActions(
         ) ?: return null
 
         return try {
+            val tags = SonosXmlParser.extractTags(
+                xml,
+                setOf("CurrentTransportState", "CurrentTransportStatus", "CurrentSpeed")
+            )
             TransportInfo(
-                state = extractXmlValue(xml, "CurrentTransportState") ?: "STOPPED",
-                status = extractXmlValue(xml, "CurrentTransportStatus") ?: "OK",
-                speed = extractXmlValue(xml, "CurrentSpeed") ?: "1"
+                state = tags["CurrentTransportState"] ?: "STOPPED",
+                status = tags["CurrentTransportStatus"] ?: "OK",
+                speed = tags["CurrentSpeed"] ?: "1"
             )
         } catch (e: Exception) {
             Log.e(TAG, "Failed to parse GetTransportInfo", e)
@@ -169,18 +173,22 @@ class SonosControlActions(
         ) ?: return null
 
         return try {
-            val trackMetaDataRaw = extractXmlValueGreedy(xml, "TrackMetaData")
-            val metadata = if (!trackMetaDataRaw.isNullOrBlank() &&
-                trackMetaDataRaw != "NOT_IMPLEMENTED"
+            val tags = SonosXmlParser.extractTags(
+                xml,
+                setOf("Track", "TrackDuration", "TrackURI", "RelTime", "TrackMetaData")
+            )
+            val trackMetaData = tags["TrackMetaData"]
+            val metadata = if (!trackMetaData.isNullOrBlank() &&
+                trackMetaData != "NOT_IMPLEMENTED"
             ) {
-                parseDidlLite(decodeXmlEntities(trackMetaDataRaw))
+                SonosXmlParser.parseDidlLite(trackMetaData)
             } else null
 
             PositionInfo(
-                trackNum = extractXmlValue(xml, "Track")?.toIntOrNull() ?: 0,
-                trackDuration = extractXmlValue(xml, "TrackDuration") ?: "0:00:00",
-                trackUri = extractXmlValue(xml, "TrackURI") ?: "",
-                relTime = extractXmlValue(xml, "RelTime") ?: "0:00:00",
+                trackNum = tags["Track"]?.toIntOrNull() ?: 0,
+                trackDuration = tags["TrackDuration"] ?: "0:00:00",
+                trackUri = tags["TrackURI"] ?: "",
+                relTime = tags["RelTime"] ?: "0:00:00",
                 metadata = metadata
             )
         } catch (e: Exception) {
@@ -202,16 +210,20 @@ class SonosControlActions(
         ) ?: return null
 
         return try {
-            val metaDataRaw = extractXmlValueGreedy(xml, "CurrentURIMetaData")
-            val metadata = if (!metaDataRaw.isNullOrBlank() &&
-                metaDataRaw != "NOT_IMPLEMENTED"
+            val tags = SonosXmlParser.extractTags(
+                xml,
+                setOf("NrTracks", "CurrentURI", "CurrentURIMetaData")
+            )
+            val metaData = tags["CurrentURIMetaData"]
+            val metadata = if (!metaData.isNullOrBlank() &&
+                metaData != "NOT_IMPLEMENTED"
             ) {
-                parseDidlLite(decodeXmlEntities(metaDataRaw))
+                SonosXmlParser.parseDidlLite(metaData)
             } else null
 
             MediaInfo(
-                nrTracks = extractXmlValue(xml, "NrTracks")?.toIntOrNull() ?: 0,
-                currentUri = extractXmlValue(xml, "CurrentURI") ?: "",
+                nrTracks = tags["NrTracks"]?.toIntOrNull() ?: 0,
+                currentUri = tags["CurrentURI"] ?: "",
                 metadata = metadata
             )
         } catch (e: Exception) {
@@ -237,7 +249,7 @@ class SonosControlActions(
         ) ?: return null
 
         return try {
-            val vol = extractXmlValue(xml, "CurrentVolume")?.toIntOrNull() ?: 0
+            val vol = SonosXmlParser.extractTagValue(xml, "CurrentVolume")?.toIntOrNull() ?: 0
             VolumeInfo(volume = vol.coerceIn(0, 100))
         } catch (e: Exception) {
             Log.e(TAG, "Failed to parse GetVolume", e)
@@ -272,7 +284,7 @@ class SonosControlActions(
         ) ?: return null
 
         return try {
-            val muted = extractXmlValue(xml, "CurrentMute") == "1"
+            val muted = SonosXmlParser.extractTagValue(xml, "CurrentMute") == "1"
             MuteInfo(muted = muted)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to parse GetMute", e)
@@ -315,7 +327,7 @@ class SonosControlActions(
         ) ?: return null
 
         return try {
-            val vol = extractXmlValue(xml, "CurrentVolume")?.toIntOrNull() ?: 0
+            val vol = SonosXmlParser.extractTagValue(xml, "CurrentVolume")?.toIntOrNull() ?: 0
             VolumeInfo(volume = vol.coerceIn(0, 100))
         } catch (e: Exception) {
             Log.e(TAG, "Failed to parse GetGroupVolume", e)
@@ -346,7 +358,7 @@ class SonosControlActions(
         ) ?: return null
 
         return try {
-            MuteInfo(muted = extractXmlValue(xml, "CurrentMute") == "1")
+            MuteInfo(muted = SonosXmlParser.extractTagValue(xml, "CurrentMute") == "1")
         } catch (e: Exception) {
             Log.e(TAG, "Failed to parse GetGroupMute", e)
             null
@@ -459,63 +471,19 @@ class SonosControlActions(
         ) ?: return null
 
         return try {
-            val resultRaw = extractXmlValueGreedy(xml, "Result")
-            if (resultRaw.isNullOrBlank()) {
+            val resultXml = SonosXmlParser.extractTagValue(xml, "Result")
+            if (resultXml.isNullOrBlank()) {
                 Log.d(TAG, "Queue browse returned empty Result")
                 return emptyList()
             }
 
-            val decoded = decodeXmlEntities(resultRaw)
-            parseQueueDidl(decoded, startIndex)
+            SonosXmlParser.parseQueueDidl(resultXml, startIndex).also {
+                Log.d(TAG, "Parsed ${it.size} queue item(s)")
+            }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to parse queue browse response", e)
             null
         }
-    }
-
-    /**
-     * Parses DIDL-Lite XML from a queue browse response into [QueueItemInfo] items.
-     *
-     * Each `<item>` element in the DIDL-Lite response represents a queue entry:
-     * ```xml
-     * <item id="Q:0/1" ...>
-     *   <dc:title>Song Name</dc:title>
-     *   <dc:creator>Artist</dc:creator>
-     *   <upnp:album>Album</upnp:album>
-     *   <upnp:albumArtURI>/getaa?s=1&u=...</upnp:albumArtURI>
-     *   <res ...>x-file-cifs://...</res>
-     * </item>
-     * ```
-     */
-    private fun parseQueueDidl(didl: String, startIndex: Int): List<QueueItemInfo> {
-        val items = mutableListOf<QueueItemInfo>()
-        val itemPattern = Regex(
-            """<item\s[^>]*>(.*?)</item>""",
-            RegexOption.DOT_MATCHES_ALL
-        )
-
-        for ((index, match) in itemPattern.findAll(didl).withIndex()) {
-            val itemBody = match.groupValues[1]
-            val title = extractDidlValue(itemBody, "dc:title") ?: "Unknown"
-            val artist = extractDidlValue(itemBody, "dc:creator")
-                ?: extractDidlValue(itemBody, "upnp:artist")
-                ?: ""
-            val album = extractDidlValue(itemBody, "upnp:album") ?: ""
-            val albumArtUri = extractDidlValue(itemBody, "upnp:albumArtURI")
-
-            items.add(
-                QueueItemInfo(
-                    position = startIndex + index + 1, // 1-based
-                    title = title,
-                    artist = artist,
-                    album = album,
-                    albumArtUri = albumArtUri
-                )
-            )
-        }
-
-        Log.d(TAG, "Parsed ${items.size} queue item(s)")
-        return items
     }
 
     // ──────────────────────────────────────────────
@@ -547,12 +515,14 @@ class SonosControlActions(
         ) ?: return null
 
         return try {
-            val resultRaw = extractXmlValueGreedy(xml, "Result")
-            if (resultRaw.isNullOrBlank()) {
+            val resultXml = SonosXmlParser.extractTagValue(xml, "Result")
+            if (resultXml.isNullOrBlank()) {
                 Log.d(TAG, "Favorites browse returned empty Result")
                 return emptyList()
             }
-            parseFavoritesDidl(decodeXmlEntities(resultRaw))
+            SonosXmlParser.parseFavoritesDidl(resultXml).also {
+                Log.d(TAG, "Parsed ${it.size} favorite(s)")
+            }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to parse favorites browse response", e)
             null
@@ -582,12 +552,13 @@ class SonosControlActions(
         metadata: String,
         coordinatorUuid: String?
     ): Boolean {
+        val coordinator = coordinatorUuid?.takeIf { it.isNotBlank() }
         val isContainer = isContainerFavorite(uri, metadata)
-        val canQueue = !coordinatorUuid.isNullOrBlank()
+        val canQueue = coordinator != null
         Log.d(
             TAG,
             "playFavorite: uri=${uri.substringBefore(':')}:… isContainer=$isContainer " +
-                "canQueue=$canQueue coordinator=$coordinatorUuid metadataLen=${metadata.length}"
+                "canQueue=$canQueue coordinator=$coordinator metadataLen=${metadata.length}"
         )
 
         // Prefer the strategy that matches the detected type, but fall back to the
@@ -596,7 +567,7 @@ class SonosControlActions(
         // both rather than report failure on a single mis-detection.
         val preferQueue = isContainer && canQueue
         val primary = if (preferQueue) {
-            playContainerFromQueue(ip, port, uri, metadata, coordinatorUuid!!)
+            playContainerFromQueue(ip, port, uri, metadata, coordinator)
         } else {
             playSingleUri(ip, port, uri, metadata)
         }
@@ -611,7 +582,7 @@ class SonosControlActions(
         Log.w(TAG, "Favorite primary path (queue=$preferQueue) rejected — trying fallback")
         val fallback = when {
             preferQueue -> playSingleUri(ip, port, uri, metadata)
-            canQueue -> playContainerFromQueue(ip, port, uri, metadata, coordinatorUuid!!)
+            coordinator != null -> playContainerFromQueue(ip, port, uri, metadata, coordinator)
             else -> return false
         }
         return when (fallback) {
@@ -741,89 +712,12 @@ class SonosControlActions(
         ) CommandTransportOutcome.UNKNOWN else played
     }
 
-    /**
-     * Parses DIDL-Lite from an `FV:2` browse into [FavoriteInfo] items. Each
-     * `<item>` carries a `<res>` (play URI) and an entity-encoded `<r:resMD>`
-     * (the metadata to hand to SetAVTransportURI).
-     */
-    private fun parseFavoritesDidl(didl: String): List<FavoriteInfo> {
-        val favorites = mutableListOf<FavoriteInfo>()
-        val itemPattern = Regex(
-            """<item\s([^>]*)>(.*?)</item>""",
-            RegexOption.DOT_MATCHES_ALL
-        )
-        // Namespace-agnostic match for resMD (e.g. <r:resMD>, <resMD>, <upnp:resMD>)
-        val resMdPattern = Regex(
-            """<[^>]*?resMD[^>]*?>(.*?)</[^>]*?resMD>""",
-            RegexOption.DOT_MATCHES_ALL
-        )
-
-        for (match in itemPattern.findAll(didl)) {
-            val attrs = match.groupValues[1]
-            val body = match.groupValues[2]
-
-            val id = extractXmlAttribute(attrs, "id") ?: continue
-            val title = extractDidlValue(body, "dc:title") ?: "Favorite"
-            val uri = extractDidlValue(body, "res") ?: continue
-            val albumArtUri = extractDidlValue(body, "upnp:albumArtURI")
-
-            val resMdRaw = resMdPattern.find(body)?.groupValues?.get(1)
-            var metadata = resMdRaw?.let { decodeXmlEntities(it) } ?: ""
-
-            Log.d(
-                TAG,
-                "Favorite '$title' [$id]: uri=${uri.substringBefore(':')}:… " +
-                    "resMD=${if (resMdRaw != null) "present(${metadata.length})" else "MISSING→fallback"} " +
-                    "hasDesc=${metadata.contains("<desc")} " +
-                    "innerClass=${Regex("<upnp:class>([^<]*)</upnp:class>").find(metadata)?.groupValues?.get(1) ?: "?"}"
-            )
-
-            // Fallback: If metadata is blank, construct a valid DIDL-Lite metadata block for the favorite
-            if (metadata.isBlank()) {
-                val artTag = if (!albumArtUri.isNullOrBlank()) "<upnp:albumArtURI>${escapeXmlForFallback(albumArtUri)}</upnp:albumArtURI>" else ""
-                metadata = """
-                    <DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/">
-                        <item id="$id" parentID="FV:2" restricted="true">
-                            <dc:title>${escapeXmlForFallback(title)}</dc:title>
-                            <upnp:class>object.item.sonos-favorite</upnp:class>
-                            <res>${escapeXmlForFallback(uri)}</res>
-                            $artTag
-                        </item>
-                    </DIDL-Lite>
-                """.trimIndent()
-            }
-
-            favorites.add(
-                FavoriteInfo(
-                    id = id,
-                    title = title,
-                    uri = uri,
-                    metadata = metadata,
-                    albumArtUri = albumArtUri
-                )
-            )
-        }
-
-        Log.d(TAG, "Parsed ${favorites.size} favorite(s)")
-        return favorites
-    }
-
-    private fun escapeXmlForFallback(text: String): String = text
-        .replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-        .replace("\"", "&quot;")
-        .replace("'", "&apos;")
-
     // ──────────────────────────────────────────────
     // ZoneGroupTopology — Zone & Group management
     // ──────────────────────────────────────────────
 
     /**
      * Gets the current zone group topology — all speakers and their groupings.
-     *
-     * The response contains an entity-encoded XML blob in <ZoneGroupState>
-     * that must be decoded and then parsed for <ZoneGroup> / <ZoneGroupMember> elements.
      *
      * Returns null if the request fails.
      */
@@ -836,14 +730,15 @@ class SonosControlActions(
         ) ?: return null
 
         return try {
-            val stateRaw = extractXmlValueGreedy(xml, "ZoneGroupState")
-            if (stateRaw.isNullOrBlank()) {
+            val stateXml = SonosXmlParser.extractTagValue(xml, "ZoneGroupState")
+            if (stateXml.isNullOrBlank()) {
                 Log.w(TAG, "GetZoneGroupState returned empty ZoneGroupState")
                 return emptyList()
             }
 
-            val decoded = decodeXmlEntities(stateRaw)
-            parseZoneGroupState(decoded)
+            SonosXmlParser.parseZoneGroupState(stateXml).also { groups ->
+                Log.d(TAG, "Parsed ${groups.size} zone group(s) with ${groups.sumOf { it.members.size }} total member(s)")
+            }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to parse GetZoneGroupState", e)
             null
@@ -886,146 +781,5 @@ class SonosControlActions(
             Log.w(TAG, "$action outcome is unknown for $ip:$port")
         }
         return outcome
-    }
-
-    /**
-     * Parses DIDL-Lite XML to extract track metadata.
-     *
-     * DIDL-Lite is the standard UPnP metadata format. Sonos uses these elements:
-     *   - dc:title       → track name
-     *   - dc:creator      → artist name
-     *   - upnp:album      → album name
-     *   - upnp:albumArtURI → album art URL (may be relative to speaker)
-     *   - res@duration     → track duration
-     */
-    private fun parseDidlLite(didl: String): TrackMetadata? {
-        if (didl.isBlank() || !didl.contains("DIDL-Lite", ignoreCase = true)) {
-            return null
-        }
-
-        val title = extractDidlValue(didl, "dc:title") ?: ""
-        val artist = extractDidlValue(didl, "dc:creator")
-            ?: extractDidlValue(didl, "upnp:artist")
-            ?: ""
-        val album = extractDidlValue(didl, "upnp:album") ?: ""
-        val albumArtUri = extractDidlValue(didl, "upnp:albumArtURI")
-
-        // Duration can appear as an attribute on the <res> element
-        val durationText = Regex("""duration="([^"]+)"""")
-            .find(didl)?.groupValues?.get(1)
-
-        return TrackMetadata(
-            title = title,
-            artist = artist,
-            album = album,
-            albumArtUri = albumArtUri,
-            durationText = durationText
-        )
-    }
-
-    /**
-     * Extracts a value from a namespaced DIDL-Lite element.
-     * Handles both <dc:title>value</dc:title> and self-closing tags.
-     */
-    private fun extractDidlValue(didl: String, tag: String): String? {
-        val pattern = "<$tag[^>]*>([^<]*)</$tag>"
-        return Regex(pattern).find(didl)?.groupValues?.get(1)?.trim()
-            ?.let { decodeXmlEntities(it) }  // decode inner XML entities (e.g., &amp; in URLs)
-            ?.ifEmpty { null }
-    }
-
-    /**
-     * Parses the decoded ZoneGroupState XML into a list of [ZoneGroup] objects.
-     *
-     * The XML structure is:
-     * ```xml
-     * <ZoneGroups>
-     *   <ZoneGroup Coordinator="RINCON_xxx" ID="RINCON_xxx:123">
-     *     <ZoneGroupMember UUID="RINCON_xxx"
-     *         Location="http://192.168.1.10:1400/xml/device_description.xml"
-     *         ZoneName="Living Room" ... />
-     *   </ZoneGroup>
-     * </ZoneGroups>
-     * ```
-     */
-    private fun parseZoneGroupState(xml: String): List<ZoneGroup> {
-        val groups = mutableListOf<ZoneGroup>()
-
-        // Match each <ZoneGroup ...>...</ZoneGroup> block
-        val groupPattern = Regex(
-            """<ZoneGroup\s+([^>]*)>(.*?)</ZoneGroup>""",
-            RegexOption.DOT_MATCHES_ALL
-        )
-
-        for (groupMatch in groupPattern.findAll(xml)) {
-            val groupAttrs = groupMatch.groupValues[1]
-            val groupBody = groupMatch.groupValues[2]
-
-            val coordinatorId = extractXmlAttribute(groupAttrs, "Coordinator") ?: continue
-            val groupId = extractXmlAttribute(groupAttrs, "ID") ?: coordinatorId
-
-            // Match ZoneGroupMember in both forms:
-            //   Self-closing: <ZoneGroupMember attrs/>
-            //   With children: <ZoneGroupMember attrs>...<Satellite .../></ZoneGroupMember>
-            // Surround sound setups (Arc + surrounds + sub) use the non-self-closing form.
-            val memberPattern = Regex(
-                """<ZoneGroupMember\s+([^>]*?)(?:/>|>(.*?)</ZoneGroupMember>)""",
-                RegexOption.DOT_MATCHES_ALL
-            )
-            val members = mutableListOf<ZoneGroupMember>()
-
-            for (memberMatch in memberPattern.findAll(groupBody)) {
-                val memberAttrs = memberMatch.groupValues[1]
-                val invisibleStr = extractXmlAttribute(memberAttrs, "Invisible")
-                val isInvisible = invisibleStr == "1" || invisibleStr?.lowercase() == "true"
-                if (isInvisible) continue
-
-                val uuid = extractXmlAttribute(memberAttrs, "UUID") ?: continue
-                val zoneName = extractXmlAttribute(memberAttrs, "ZoneName") ?: "Unknown"
-                val location = extractXmlAttribute(memberAttrs, "Location") ?: ""
-
-                // Extract IP and port from Location URL
-                // e.g., "http://192.168.1.10:1400/xml/device_description.xml"
-                val (ip, port) = parseLocationUrl(location)
-
-                members.add(
-                    ZoneGroupMember(
-                        uuid = uuid,
-                        zoneName = zoneName,
-                        ip = ip,
-                        port = port,
-                        isCoordinator = uuid == coordinatorId
-                    )
-                )
-            }
-
-            if (members.isNotEmpty()) {
-                groups.add(
-                    ZoneGroup(
-                        coordinatorId = coordinatorId,
-                        groupId = groupId,
-                        members = members
-                    )
-                )
-            }
-        }
-
-        Log.d(TAG, "Parsed ${groups.size} zone group(s) with ${groups.sumOf { it.members.size }} total member(s)")
-        return groups
-    }
-
-    /**
-     * Extracts IP and port from a Sonos device Location URL.
-     * Falls back to "0.0.0.0":1400 if parsing fails.
-     */
-    private fun parseLocationUrl(location: String): Pair<String, Int> {
-        return try {
-            val url = java.net.URL(location)
-            val ip = url.host ?: "0.0.0.0"
-            val port = if (url.port > 0) url.port else 1400
-            ip to port
-        } catch (_: Exception) {
-            "0.0.0.0" to 1400
-        }
     }
 }

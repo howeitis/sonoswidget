@@ -8,14 +8,12 @@ import android.net.NetworkRequest
 import android.util.Log
 
 /**
- * Monitors network connectivity changes and triggers PlaybackService
- * re-discovery when the device regains Wi-Fi or internet connectivity.
+ * Monitors network connectivity changes and triggers [PlaybackService]
+ * re-discovery when a new Wi-Fi or cellular internet network becomes available.
  *
- * Per PRD Section 13.1:
- * - "Wi-Fi disconnected" → auto-switch back when LAN returns
- * - "No internet + no LAN" → retry on network change broadcast
- *
- * Registered by [PlaybackService] during its lifecycle.
+ * Intentionally avoids reacting to noisy `onCapabilitiesChanged` RSSI/link-speed
+ * ticks so disconnect exponential backoff is preserved when attached to a
+ * non-home Wi-Fi network.
  */
 class NetworkChangeReceiver(
     private val context: Context,
@@ -30,21 +28,20 @@ class NetworkChangeReceiver(
         context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
 
     private var registered = false
+    @Volatile private var lastNetworkHandle: Long = -1L
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            Log.d(TAG, "Network available — triggering re-discovery")
+            val handle = network.networkHandle
+            if (handle == lastNetworkHandle) return
+            lastNetworkHandle = handle
+            Log.d(TAG, "New network available ($handle) — triggering re-discovery")
             onNetworkAvailable()
         }
 
-        override fun onCapabilitiesChanged(
-            network: Network,
-            capabilities: NetworkCapabilities
-        ) {
-            val hasWifi = capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-            if (hasWifi) {
-                Log.d(TAG, "Wi-Fi capabilities changed — triggering re-discovery")
-                onNetworkAvailable()
+        override fun onLost(network: Network) {
+            if (network.networkHandle == lastNetworkHandle) {
+                lastNetworkHandle = -1L
             }
         }
     }
@@ -53,7 +50,6 @@ class NetworkChangeReceiver(
         if (registered) return
         val request = NetworkRequest.Builder()
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
             .build()
         connectivityManager.registerNetworkCallback(request, networkCallback)
         registered = true
@@ -67,6 +63,7 @@ class NetworkChangeReceiver(
         } catch (e: IllegalArgumentException) {
             Log.w(TAG, "Network callback was not registered", e)
         }
+        lastNetworkHandle = -1L
         registered = false
         Log.d(TAG, "Network callback unregistered")
     }

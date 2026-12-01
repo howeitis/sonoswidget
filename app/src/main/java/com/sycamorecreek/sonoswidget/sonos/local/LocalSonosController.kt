@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.util.Log
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -74,6 +75,8 @@ class LocalSonosController(
                 val ssdpDeferred = async(Dispatchers.IO) {
                     try {
                         ssdpDiscovery.discover(context)
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         Log.e(TAG, "SSDP discovery threw", e)
                         emptyList()
@@ -83,6 +86,8 @@ class LocalSonosController(
                 val mdnsDeferred = async(Dispatchers.IO) {
                     try {
                         mdnsDiscovery.discover(context)
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         Log.e(TAG, "mDNS discovery threw", e)
                         emptyList()

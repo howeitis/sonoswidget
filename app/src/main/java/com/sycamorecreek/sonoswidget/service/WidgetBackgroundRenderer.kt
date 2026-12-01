@@ -13,6 +13,9 @@ import android.graphics.RadialGradient
 import android.graphics.Rect
 import android.graphics.Shader
 import android.util.Log
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.scale
+import androidx.core.graphics.toColorInt
 import com.sycamorecreek.sonoswidget.widget.WidgetColorPalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -41,9 +44,12 @@ object WidgetBackgroundRenderer {
     private const val TAG = "WidgetBgRenderer"
     private const val BG_FILENAME = "widget_bg_current.webp"
 
-    // Single output canvas; every widget size crops it via ContentScale.Crop.
-    private const val BG_WIDTH = 600
-    private const val BG_HEIGHT = 500
+    // Single low-res output canvas: the blur originates at 40×34 and Glance's
+    // ContentScale.Crop hardware-bilinear-upscales it on the launcher GPU.
+    // 150×125 ARGB_8888 is ~75 KB (~16× smaller than 600×500) across RAM, disk,
+    // and RemoteViews Binder IPC with indistinguishable gradient smoothness.
+    private const val BG_WIDTH = 150
+    private const val BG_HEIGHT = 125
 
     // Blur is approximated by heavy downscale + box blur + bilinear upscale —
     // no RenderScript needed and it runs in ~1ms at this resolution.
@@ -58,13 +64,13 @@ object WidgetBackgroundRenderer {
     private const val SCRIM_TOP = 0x66000000
     private const val SCRIM_BOTTOM = 0xB8000000.toInt()
 
-    private var lastRenderedUrl: String? = null
+    @Volatile private var lastRenderedUrl: String? = null
 
-    private var diskCacheStamp: Long = 0
-    private var diskCacheBitmap: Bitmap? = null
+    @Volatile private var diskCacheStamp: Long = 0
+    @Volatile private var diskCacheBitmap: Bitmap? = null
 
-    private var fallbackKey: String? = null
-    private var fallbackBitmap: Bitmap? = null
+    @Volatile private var fallbackKey: String? = null
+    @Volatile private var fallbackBitmap: Bitmap? = null
 
     /**
      * Renders and persists the background for [art]. Skips work when the art
@@ -135,7 +141,7 @@ object WidgetBackgroundRenderer {
         val base = parseColorOr(palette.background, 0xFF1E1E2E.toInt())
         val accent = parseColorOr(palette.accent, 0xFF6C63FF.toInt())
 
-        val bitmap = Bitmap.createBitmap(BG_WIDTH, BG_HEIGHT, Bitmap.Config.ARGB_8888)
+        val bitmap = createBitmap(BG_WIDTH, BG_HEIGHT)
         val canvas = Canvas(bitmap)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
@@ -169,7 +175,7 @@ object WidgetBackgroundRenderer {
     private fun render(art: Bitmap): Bitmap {
         // 1. Downscale to a tiny canvas, center-cropped to the output aspect
         //    ratio, with a saturation boost for richness.
-        val small = Bitmap.createBitmap(SMALL_WIDTH, SMALL_HEIGHT, Bitmap.Config.ARGB_8888)
+        val small = createBitmap(SMALL_WIDTH, SMALL_HEIGHT)
         val canvas = Canvas(small)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
             colorFilter = ColorMatrixColorFilter(
@@ -183,7 +189,7 @@ object WidgetBackgroundRenderer {
         repeat(BLUR_PASSES) { boxBlur(small, BLUR_RADIUS) }
 
         // 3. Bilinear upscale to the output size = smooth, heavy blur.
-        val bg = Bitmap.createScaledBitmap(small, BG_WIDTH, BG_HEIGHT, true)
+        val bg = small.scale(BG_WIDTH, BG_HEIGHT)
         val result = if (bg.isMutable) bg else bg.copy(Bitmap.Config.ARGB_8888, true)
 
         // 4. Vertical scrim for text legibility.
@@ -270,7 +276,7 @@ object WidgetBackgroundRenderer {
     }
 
     private fun parseColorOr(hex: String, fallback: Int): Int = try {
-        Color.parseColor(hex)
+        hex.toColorInt()
     } catch (_: Exception) {
         fallback
     }

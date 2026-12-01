@@ -246,8 +246,8 @@ object WidgetStateMapper {
             canSeek = connected && seekable && !cloud,
             canMute = connected && !cloud,
             canChangeVolume = connected,
-            canShuffle = connected && hasQueue && !isTv,
-            canRepeat = connected && hasQueue && !isTv,
+            canShuffle = connected && (hasQueue || (cloud && hasMedia)) && !isTv,
+            canRepeat = connected && (hasQueue || (cloud && hasMedia)) && !isTv,
             canViewQueue = connected && hasQueue && !cloud,
             canPlayFavorites = connected && hasFavorites && !cloud,
             canGroup = connected && hasLocalGrouping && !cloud

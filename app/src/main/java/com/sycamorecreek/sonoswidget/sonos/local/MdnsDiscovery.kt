@@ -4,9 +4,12 @@ import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.util.Log
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.suspendCancellableCoroutine
-import java.util.concurrent.Executors
+import java.net.Inet4Address
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 
 /**
@@ -31,9 +34,20 @@ class MdnsDiscovery {
             val nsdManager = context.getSystemService(Context.NSD_SERVICE) as NsdManager
             val resolving = AtomicBoolean(false)
             val stopped = AtomicBoolean(false)
+            val activeInfoCallback = AtomicReference<NsdManager.ServiceInfoCallback?>(null)
             var listener: NsdManager.DiscoveryListener? = null
 
+            fun unregisterInfoCallback() {
+                val cb = activeInfoCallback.getAndSet(null) ?: return
+                try {
+                    nsdManager.unregisterServiceInfoCallback(cb)
+                } catch (e: Exception) {
+                    Log.d(TAG, "unregisterServiceInfoCallback: ${e.message}")
+                }
+            }
+
             fun stopDiscovery() {
+                unregisterInfoCallback()
                 if (stopped.compareAndSet(false, true)) {
                     try {
                         listener?.let { nsdManager.stopServiceDiscovery(it) }
@@ -53,24 +67,27 @@ class MdnsDiscovery {
 
                     // NsdManager can only resolve one service at a time on some devices.
                     // Guard with CAS to avoid concurrent resolve failures.
-                    if (!resolving.compareAndSet(false, true)) return
+                    if (cont.isCompleted || !resolving.compareAndSet(false, true)) return
 
-                    val executor = Executors.newSingleThreadExecutor()
                     val callback = object : NsdManager.ServiceInfoCallback {
                         override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
                             Log.w(TAG, "mDNS info callback registration failed: error $errorCode")
+                            activeInfoCallback.compareAndSet(this, null)
                             resolving.set(false)
                         }
 
                         override fun onServiceUpdated(resolved: NsdServiceInfo) {
-                            val host = resolved.hostAddresses.firstOrNull()?.hostAddress
+                            // Prefer IPv4: Sonos UPnP endpoints use IPv4 and link-local IPv6
+                            // addresses (fe80::...%wlan0) produce invalid unbracketed URLs.
+                            val host = resolved.hostAddresses
+                                .firstOrNull { it is Inet4Address }?.hostAddress
+                                ?: resolved.hostAddresses.firstOrNull()?.hostAddress
                             Log.d(
                                 TAG,
                                 "mDNS resolved: ${resolved.serviceName} -> $host:${resolved.port}"
                             )
 
                             if (host != null && !cont.isCompleted) {
-                                nsdManager.unregisterServiceInfoCallback(this)
                                 stopDiscovery()
                                 cont.resume(
                                     listOf(
@@ -83,12 +100,14 @@ class MdnsDiscovery {
                                     )
                                 )
                             } else {
+                                unregisterInfoCallback()
                                 resolving.set(false)
                             }
                         }
 
                         override fun onServiceLost() {
                             Log.d(TAG, "mDNS service info lost during resolve")
+                            unregisterInfoCallback()
                             resolving.set(false)
                         }
 
@@ -97,14 +116,16 @@ class MdnsDiscovery {
                         }
                     }
 
+                    activeInfoCallback.set(callback)
                     try {
                         nsdManager.registerServiceInfoCallback(
                             serviceInfo,
-                            executor,
+                            Dispatchers.IO.asExecutor(),
                             callback
                         )
                     } catch (e: Exception) {
                         Log.e(TAG, "registerServiceInfoCallback threw", e)
+                        activeInfoCallback.compareAndSet(callback, null)
                         resolving.set(false)
                     }
                 }

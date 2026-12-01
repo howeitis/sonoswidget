@@ -7,6 +7,7 @@ import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import com.sycamorecreek.sonoswidget.service.PlaybackService
 import com.sycamorecreek.sonoswidget.service.WidgetRefreshWorker
+import com.sycamorecreek.sonoswidget.service.WifiReconnectWorker
 
 /**
  * BroadcastReceiver that handles widget lifecycle events.
@@ -45,23 +46,29 @@ class SonosWidgetReceiver : GlanceAppWidgetReceiver() {
         Log.d(TAG, "Last widget removed — stopping PlaybackService and WorkManager")
         PlaybackService.stop(context)
         WidgetRefreshWorker.cancel(context)
+        WifiReconnectWorker.cancel(context)
     }
 
     /**
      * Called on every widget broadcast (update, enabled, disabled, etc.).
-     * Ensures the service is running whenever widgets exist.
      *
-     * This handles edge cases like the service being killed by the system
-     * while widgets still exist on the home screen.
+     * Background APPWIDGET_UPDATE broadcasts must not attempt to start a
+     * foreground service (Android 12+ throws ForegroundServiceStartNotAllowedException
+     * and it would fight the 5-minute idle teardown). When the service is
+     * already active we nudge it; otherwise we refresh cleanly via WorkManager.
      */
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
 
-        // Re-ensure the service is running on any widget event
-        // (onEnabled only fires for the *first* widget; onUpdate fires for all)
         if (intent.action == "android.appwidget.action.APPWIDGET_UPDATE") {
-            Log.d(TAG, "Widget update broadcast — ensuring service is running")
-            PlaybackService.start(context)
+            if (PlaybackService.isRunning) {
+                Log.d(TAG, "Widget update broadcast — nudging active PlaybackService")
+                PlaybackService.pollNow(context)
+            } else {
+                Log.d(TAG, "Widget update broadcast — scheduling background WorkManager refresh")
+                WidgetRefreshWorker.schedule(context)
+                WidgetRefreshWorker.refreshOnce(context)
+            }
         }
     }
 }

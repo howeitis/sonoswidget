@@ -1,14 +1,29 @@
 package com.sycamorecreek.sonoswidget.app
 
 import android.app.Application
-import dagger.hilt.android.HiltAndroidApp
+import android.content.Context
+import com.sycamorecreek.sonoswidget.service.AlbumArtLoader
 
 /**
  * SonosWidget Application class.
  *
- * Annotated with @HiltAndroidApp to enable Hilt dependency injection
- * across the entire application, including the companion Activity,
- * foreground service, and widget receiver.
+ * Owns the process-wide [AppContainer] so Activity, Service, WorkManager
+ * workers, and Glance ActionCallbacks share the exact same repository,
+ * OAuth session, preferences, and OkHttp connection pool.
  */
-@HiltAndroidApp
-class SonosApplication : Application()
+class SonosApplication : Application() {
+
+    lateinit var container: AppContainer
+        private set
+
+    override fun onCreate() {
+        super.onCreate()
+        container = AppContainer(this)
+        AlbumArtLoader.configureHttpClient(container.cloudHttpClient)
+    }
+
+    companion object {
+        fun containerFrom(context: Context): AppContainer? =
+            (context.applicationContext as? SonosApplication)?.container
+    }
+}

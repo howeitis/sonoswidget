@@ -1,18 +1,19 @@
-# SonosWidget ProGuard Rules
-# ProGuard/R8 obfuscation is optional for personal use but recommended.
+# SonosWidget R8 / ProGuard Rules
 
-# Keep Hilt-generated classes
--keep class dagger.hilt.** { *; }
--keep class * extends dagger.hilt.android.internal.managers.ViewComponentManager$FragmentContextWrapper { *; }
-
-# Keep Glance widget classes
+# Keep Glance widget classes and ActionCallback implementations (instantiated by reflection)
 -keep class * extends androidx.glance.appwidget.GlanceAppWidget { *; }
 -keep class * extends androidx.glance.appwidget.GlanceAppWidgetReceiver { *; }
-
-# Keep Retrofit interfaces
--keep,allowobfuscation interface * {
-    @retrofit2.http.* <methods>;
+-keep class * implements androidx.glance.appwidget.action.ActionCallback {
+    public <init>();
 }
 
-# Keep data classes used for serialization
--keep class com.sycamorecreek.sonoswidget.sonos.SonosModels$* { *; }
+# Keep WorkManager CoroutineWorker subclasses (instantiated by reflection)
+-keep class * extends androidx.work.CoroutineWorker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
+}
+
+# Strip verbose debug/verbose logs in release builds
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+}
